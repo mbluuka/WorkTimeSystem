@@ -72,6 +72,9 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _message;
   bool _messageIsError = false;
 
+  /// Employee не может редактировать/удалять записи (FR7).
+  bool get _canEdit => widget.identity.role() != 'Employee';
+
   @override
   void initState() {
     super.initState();
@@ -329,15 +332,16 @@ class _HomeScreenState extends State<HomeScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           _statusDot(e),
-                          PopupMenuButton<String>(
-                            onSelected: (v) => v == 'edit'
-                                ? _editEvent(e)
-                                : _deleteEvent(e),
-                            itemBuilder: (ctx) => const [
-                              PopupMenuItem(value: 'edit', child: Text('Изменить время')),
-                              PopupMenuItem(value: 'delete', child: Text('Удалить')),
-                            ],
-                          ),
+                          if (_canEdit)
+                            PopupMenuButton<String>(
+                              onSelected: (v) => v == 'edit'
+                                  ? _editEvent(e)
+                                  : _deleteEvent(e),
+                              itemBuilder: (ctx) => const [
+                                PopupMenuItem(value: 'edit', child: Text('Изменить время')),
+                                PopupMenuItem(value: 'delete', child: Text('Удалить')),
+                              ],
+                            ),
                         ],
                       ),
                     ),

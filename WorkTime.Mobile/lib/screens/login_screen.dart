@@ -75,7 +75,7 @@ class _LoginScreenState extends State<LoginScreen> {
         throw ApiException(500, 'Сервер не вернул идентификатор пользователя');
       }
 
-      await widget.identity.saveSession(auth.token, userId, email);
+      await widget.identity.saveSession(auth.token, userId, email, auth.role);
 
       // Устройство нужно зарегистрировать сразу: без него сервер отклонит
       // события ссылкой FK на DeviceId.

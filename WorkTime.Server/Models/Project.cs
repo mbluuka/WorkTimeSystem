@@ -16,5 +16,11 @@ public class Project
 
     public User? Manager { get; set; }
 
+    /// <summary>
+    /// Пользователи, явно добавленные в этот проект (FR10).
+    /// Если список пуст — проект доступен всем сотрудникам.
+    /// </summary>
+    public ICollection<ProjectMember> Members { get; set; } = new List<ProjectMember>();
+
     public ICollection<TimeEntry> TimeEntries { get; set; } = new List<TimeEntry>();
 }

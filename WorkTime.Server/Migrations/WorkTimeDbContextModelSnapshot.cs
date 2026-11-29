@@ -138,6 +138,21 @@ namespace WorkTime.Server.Migrations
                     b.ToTable("Projects");
                 });
 
+            modelBuilder.Entity("WorkTime.Server.Models.ProjectMember", b =>
+                {
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("ProjectId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("ProjectMembers");
+                });
+
             modelBuilder.Entity("WorkTime.Server.Models.Report", b =>
                 {
                     b.Property<Guid>("Id")
@@ -382,6 +397,25 @@ namespace WorkTime.Server.Migrations
                     b.Navigation("Manager");
                 });
 
+            modelBuilder.Entity("WorkTime.Server.Models.ProjectMember", b =>
+                {
+                    b.HasOne("WorkTime.Server.Models.Project", "Project")
+                        .WithMany("Members")
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("WorkTime.Server.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Project");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("WorkTime.Server.Models.Report", b =>
                 {
                     b.HasOne("WorkTime.Server.Models.User", "User")
@@ -443,6 +477,8 @@ namespace WorkTime.Server.Migrations
 
             modelBuilder.Entity("WorkTime.Server.Models.Project", b =>
                 {
+                    b.Navigation("Members");
+
                     b.Navigation("TimeEntries");
                 });
 

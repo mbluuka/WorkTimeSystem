@@ -134,9 +134,8 @@ export default function Dashboard({ onLogout }) {
   const [deleteConfirm, setDeleteConfirm] = useState(null)
   const [error, setError] = useState('')
   const [syncMessage, setSyncMessage] = useState('')
-  const [exporting, setExporting] = useState(false)
-  const [deviceId, setDeviceId] = useState(() => localStorage.getItem('deviceId') || '')
   const [clearOutboxConfirm, setClearOutboxConfirm] = useState(false)
+  const [deviceId, setDeviceId] = useState(() => localStorage.getItem('deviceId') || '')
   const elapsedRef = useRef(null)
 
   // ---------- Загрузка данных ----------
@@ -411,25 +410,6 @@ export default function Dashboard({ onLogout }) {
     return projects.find(p => p.id === id)?.name || null
   }
 
-  // ---------- Экспорт отчёта (FR15) ----------
-
-  async function handleExport(format) {
-    setExporting(true)
-    setError('')
-    try {
-      const { from, to } = getPeriodRange(period)
-      if (format === 'pdf') {
-        await api.exportPdf(user.id, from.toISOString(), to.toISOString())
-      } else {
-        await api.exportXlsx(user.id, from.toISOString(), to.toISOString())
-      }
-    } catch (e) {
-      setError('Ошибка экспорта: ' + e.message)
-    } finally {
-      setExporting(false)
-    }
-  }
-
   // ---------- Рендер ----------
 
   const syncCount = outbox.length
@@ -613,21 +593,25 @@ export default function Dashboard({ onLogout }) {
                     }
                   </td>
                   <td style={{ textAlign: 'right' }}>
-                    <button
-                      className="btn btn-small"
-                      title="Редактировать"
-                      onClick={() => setEditEvent({
-                        ...ev,
-                        type: ev.type,
-                        timestamp: ev.timestamp,
-                        projectId: ev.projectId
-                      })}
-                    >✏</button>
-                    <button
-                      className="btn btn-small btn-danger"
-                      title="Удалить"
-                      onClick={() => setDeleteConfirm(ev)}
-                    >🗑</button>
+                    {user.role !== 'Employee' && (
+                      <>
+                        <button
+                          className="btn btn-small"
+                          title="Редактировать"
+                          onClick={() => setEditEvent({
+                            ...ev,
+                            type: ev.type,
+                            timestamp: ev.timestamp,
+                            projectId: ev.projectId
+                          })}
+                        >✏</button>
+                        <button
+                          className="btn btn-small btn-danger"
+                          title="Удалить"
+                          onClick={() => setDeleteConfirm(ev)}
+                        >🗑</button>
+                      </>
+                    )}
                   </td>
                 </tr>
               ))}

@@ -26,6 +26,17 @@ const ROLES = [
   { value: 'Admin', label: 'Администратор' }
 ]
 
+const TYPE_LABELS = {
+  StartWork: 'Начало работы',
+  StartBreak: 'Перерыв',
+  EndBreak: 'Конец перерыва',
+  EndWork: 'Конец работы'
+}
+
+function isoDate(d) {
+  return d.toISOString().slice(0, 10)
+}
+
 export default function AdminView({ user }) {
   const [users, setUsers] = useState([])
   const [auditLogs, setAuditLogs] = useState([])
@@ -38,11 +49,37 @@ export default function AdminView({ user }) {
   const [editProject, setEditProject] = useState(null)
   const [deleteProjectConfirm, setDeleteProjectConfirm] = useState(null)
 
+  // История записей: список + фильтр по пользователю и датам
+  const [events, setEvents] = useState([])
+  const [histUserId, setHistUserId] = useState('')
+  const [histFrom, setHistFrom] = useState(() => isoDate(new Date(Date.now() - 7 * 86400000)))
+  const [histTo, setHistTo] = useState(() => isoDate(new Date()))
+
+  // Управление участниками проекта (жёсткая привязка, только Admin)
+  const [membersProject, setMembersProject] = useState(null)
+  const [members, setMembers] = useState([])
+  const [addMemberId, setAddMemberId] = useState('')
+
+  // Расширенный PDF-экспорт (только Admin)
+  const [showPdf, setShowPdf] = useState(false)
+  const [pdfFrom, setPdfFrom] = useState(() => isoDate(new Date(Date.now() - 30 * 86400000)))
+  const [pdfTo, setPdfTo] = useState(() => isoDate(new Date()))
+  const [pdfUserIds, setPdfUserIds] = useState([])
+  const [pdfProjectIds, setPdfProjectIds] = useState([])
+  const [exporting, setExporting] = useState(false)
+
   useEffect(() => {
     loadUsers()
     loadAuditLogs()
     loadProjects()
   }, [])
+
+  // Историю грузим лениво — при переходе на вкладку, чтобы не тянуть
+  // все записи при каждом открытии админки.
+  useEffect(() => {
+    if (tab === 'history') loadEvents()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, histUserId])
 
   async function loadUsers() {
     try { setUsers(await api.getUsers() || []) } catch (e) { setError(e.message) }
@@ -55,6 +92,12 @@ export default function AdminView({ user }) {
   }
   async function loadProjects() {
     try { setProjects(await api.getProjects() || []) } catch (e) { setError(e.message) }
+  }
+  async function loadEvents() {
+    try {
+      const qs = histUserId ? `?userId=${histUserId}` : ''
+      setEvents(await api.getEvents(qs) || [])
+    } catch (e) { setError(e.message) }
   }
 
   const handleCreateUser = async (e) => {
@@ -149,11 +192,78 @@ export default function AdminView({ user }) {
     } catch (err) { setError(err.message) }
   }
 
+  // ---------- Участники проекта ----------
+
+  async function openMembers(p) {
+    setError('')
+    setAddMemberId('')
+    setMembersProject(p)
+    try {
+      setMembers(await api.getProjectMembers(p.id) || [])
+    } catch (err) { setError(err.message); setMembers([]) }
+  }
+
+  const closeMembers = () => {
+    setMembersProject(null)
+    setMembers([])
+    setAddMemberId('')
+  }
+
+  const handleAddMember = async () => {
+    if (!addMemberId || !membersProject) return
+    try {
+      await api.addProjectMember(membersProject.id, addMemberId)
+      setAddMemberId('')
+      setMembers(await api.getProjectMembers(membersProject.id) || [])
+      await loadProjects()
+    } catch (err) { setError(err.message) }
+  }
+
+  const handleRemoveMember = async (userId) => {
+    if (!membersProject) return
+    try {
+      await api.removeProjectMember(membersProject.id, userId)
+      setMembers(await api.getProjectMembers(membersProject.id) || [])
+      await loadProjects()
+    } catch (err) { setError(err.message) }
+  }
+
+  // ---------- История записей ----------
+
+  const historyEvents = events
+    .filter(ev => {
+      const d = ev.timestamp?.slice(0, 10)
+      return d && d >= histFrom && d <= histTo
+    })
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+
+  // ---------- PDF-экспорт (Admin) ----------
+
+  function toggleInArray(arr, setArr, id) {
+    setArr(arr.includes(id) ? arr.filter(x => x !== id) : [...arr, id])
+  }
+
+  const handleExportPdf = async () => {
+    setExporting(true)
+    setError('')
+    try {
+      await api.exportPdfAdmin({
+        from: new Date(`${pdfFrom}T00:00:00`).toISOString(),
+        to: new Date(`${pdfTo}T23:59:59`).toISOString(),
+        userIds: pdfUserIds,
+        projectIds: pdfProjectIds
+      })
+      setShowPdf(false)
+    } catch (err) { setError(err.message) }
+    finally { setExporting(false) }
+  }
+
   return (
     <div className="admin-view">
       <div className="tabs">
         <button className={`tab ${tab === 'users' ? 'active' : ''}`} onClick={() => setTab('users')}>Пользователи</button>
         <button className={`tab ${tab === 'projects' ? 'active' : ''}`} onClick={() => setTab('projects')}>Проекты</button>
+        <button className={`tab ${tab === 'history' ? 'active' : ''}`} onClick={() => setTab('history')}>Записи</button>
         <button className={`tab ${tab === 'audit' ? 'active' : ''}`} onClick={() => setTab('audit')}>Аудит</button>
       </div>
 
@@ -242,6 +352,7 @@ export default function AdminView({ user }) {
                 <tr>
                   <th>Название</th>
                   <th>Описание</th>
+                  <th>Участников</th>
                   <th>Создан</th>
                   <th>Действия</th>
                 </tr>
@@ -251,8 +362,10 @@ export default function AdminView({ user }) {
                   <tr key={p.id}>
                     <td>{p.name}</td>
                     <td>{p.description || '—'}</td>
+                    <td>{p.memberCount ?? '—'}</td>
                     <td>{new Date(p.createdAt).toLocaleDateString('ru-RU')}</td>
                     <td>
+                      <button className="btn btn-small" onClick={() => openMembers(p)}>Участники</button>
                       <button className="btn btn-small" onClick={() => startEditProject(p)}>Редактировать</button>
                       <button className="btn btn-small btn-danger" onClick={() => askDeleteProject(p)}>Удалить</button>
                     </td>
@@ -285,6 +398,58 @@ export default function AdminView({ user }) {
                   <td><span className="type-badge">{l.action}</span></td>
                   <td>{l.targetUserName || '—'}</td>
                   <td>{l.details || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {tab === 'history' && (
+        <div className="card">
+          <h2>Записи команды</h2>
+          <div className="inline-form" style={{ marginBottom: 12 }}>
+            <label>
+              Пользователь:
+              <select value={histUserId} onChange={e => setHistUserId(e.target.value)} style={{ marginLeft: 4 }}>
+                <option value="">Все</option>
+                {users.map(u => <option key={u.id} value={u.id}>{u.fullName || u.email}</option>)}
+              </select>
+            </label>
+            <label>
+              С:
+              <input type="date" value={histFrom} onChange={e => setHistFrom(e.target.value)} style={{ marginLeft: 4 }} />
+            </label>
+            <label>
+              По:
+              <input type="date" value={histTo} onChange={e => setHistTo(e.target.value)} style={{ marginLeft: 4 }} />
+            </label>
+            <button className="btn btn-small" onClick={() => loadEvents()}>Применить</button>
+            <button className="btn btn-small btn-outline" onClick={() => {
+              setPdfFrom(() => isoDate(new Date(Date.now() - 30 * 86400000)))
+              setPdfTo(() => isoDate(new Date()))
+              setPdfUserIds([])
+              setPdfProjectIds([])
+              setShowPdf(true)
+            }}>📄 PDF-экспорт</button>
+          </div>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Дата и время</th>
+                <th>Пользователь</th>
+                <th>Тип</th>
+                <th>Проект</th>
+              </tr>
+            </thead>
+            <tbody>
+              {historyEvents.length === 0 && <tr><td colSpan="4" className="empty">Нет записей</td></tr>}
+              {historyEvents.map(ev => (
+                <tr key={ev.id}>
+                  <td>{new Date(ev.timestamp).toLocaleString('ru-RU')}</td>
+                  <td>{ev.userName || '—'}</td>
+                  <td><span className="type-badge">{TYPE_LABELS[ev.type] || ev.type}</span></td>
+                  <td>{projects.find(p => p.id === ev.projectId)?.name || '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -375,6 +540,80 @@ export default function AdminView({ user }) {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Управление участниками проекта */}
+      <Modal isOpen={!!membersProject} onClose={closeMembers} title={`Участники: ${membersProject?.name || ''}`}>
+        {membersProject && (
+          <div>
+            <div className="inline-form" style={{ marginBottom: 12 }}>
+              <select value={addMemberId} onChange={e => setAddMemberId(e.target.value)}>
+                <option value="">Выберите пользователя</option>
+                {users.map(u => <option key={u.id} value={u.id}>{u.fullName || u.email}</option>)}
+              </select>
+              <button className="btn btn-small btn-primary" onClick={handleAddMember} disabled={!addMemberId}>Добавить</button>
+            </div>
+
+            <table className="table">
+              <thead>
+                <tr><th>ФИО</th><th>Email</th><th>Роль</th><th></th></tr>
+              </thead>
+              <tbody>
+                {members.length === 0 && <tr><td colSpan="4" className="empty">Нет участников</td></tr>}
+                {members.map(m => (
+                  <tr key={m.userId}>
+                    <td>{m.fullName || '—'}</td>
+                    <td>{m.email}</td>
+                    <td>{m.role}</td>
+                    <td><button className="btn btn-small btn-danger" onClick={() => handleRemoveMember(m.userId)}>✕</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Modal>
+
+      {/* Расширенный PDF-экспорт */}
+      <Modal isOpen={showPdf} onClose={() => setShowPdf(false)} title="Сводный PDF-отчёт">
+        <div>
+          <div className="form-group">
+            <label>С:</label>
+            <input type="date" value={pdfFrom} onChange={e => setPdfFrom(e.target.value)} />
+          </div>
+          <div className="form-group">
+            <label>По:</label>
+            <input type="date" value={pdfTo} onChange={e => setPdfTo(e.target.value)} />
+          </div>
+          <div className="form-group">
+            <label>Пользователи (оставьте пустым для всех):</label>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+              {users.map(u => (
+                <label key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 13 }}>
+                  <input type="checkbox" checked={pdfUserIds.includes(u.id)} onChange={() => toggleInArray(pdfUserIds, setPdfUserIds, u.id)} />
+                  {u.fullName || u.email}
+                </label>
+              ))}
+            </div>
+          </div>
+          <div className="form-group">
+            <label>Проекты (оставьте пустым для всех):</label>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+              {projects.map(p => (
+                <label key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 13 }}>
+                  <input type="checkbox" checked={pdfProjectIds.includes(p.id)} onChange={() => toggleInArray(pdfProjectIds, setPdfProjectIds, p.id)} />
+                  {p.name}
+                </label>
+              ))}
+            </div>
+          </div>
+          <div className="modal-actions">
+            <button className="btn btn-small" onClick={() => setShowPdf(false)}>Отмена</button>
+            <button className="btn btn-small btn-primary" onClick={handleExportPdf} disabled={exporting}>
+              {exporting ? 'Формирую...' : '📄 Экспорт PDF'}
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   )

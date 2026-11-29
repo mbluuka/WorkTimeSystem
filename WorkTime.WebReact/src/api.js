@@ -94,6 +94,50 @@ async function downloadFile(path, filename) {
   URL.revokeObjectURL(url);
 }
 
+// POST-экспорт: фильтры (диапазон, пользователи, проекты) передаются телом,
+// поэтому GET-версия downloadFile здесь не подходит.
+async function downloadFilePost(path, body, filename) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  const resp = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body)
+  });
+
+  if (resp.status === 401) {
+    setToken('');
+    setCurrentUser(null);
+    throw new Error('Не авторизован');
+  }
+
+  if (!resp.ok) {
+    let msg = `HTTP ${resp.status}`;
+    try {
+      const data = await resp.json();
+      if (data.message) msg = data.message;
+    } catch { /* binary or empty body */ }
+    throw new Error(msg);
+  }
+
+  // Имя файла берём из Content-Disposition, если сервер его вернул.
+  let name = filename;
+  const cd = resp.headers.get('Content-Disposition') || '';
+  const m = cd.match(/filename="?([^"]+)"?/);
+  if (m) name = m[1];
+
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 export const api = {
   // Auth
   login: (email, password) => request('/api/auth/login', {
@@ -143,6 +187,9 @@ export const api = {
   createProject: (data) => request('/api/projects', { method: 'POST', body: JSON.stringify(data) }),
   updateProject: (id, data) => request(`/api/projects/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteProject: (id) => request(`/api/projects/${id}`, { method: 'DELETE' }),
+  getProjectMembers: (id) => request(`/api/projects/${id}/members`),
+  addProjectMember: (id, userId) => request(`/api/projects/${id}/members`, { method: 'POST', body: JSON.stringify({ userId }) }),
+  removeProjectMember: (id, userId) => request(`/api/projects/${id}/members/${userId}`, { method: 'DELETE' }),
 
   // TimeEntries
   getTimeEntries: (params = '') => request(`/api/timeentries${params}`),
@@ -167,6 +214,11 @@ export const api = {
   exportXlsx: (userId, from, to) =>
     downloadFile(`/api/reports/export/xlsx?userId=${userId}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
       `report_${userId}.xlsx`),
+  // Расширенный сводный PDF (только Admin): диапазон + выбор пользователей/проектов.
+  exportPdfAdmin: ({ from, to, userIds, projectIds }) =>
+    downloadFilePost('/api/reports/export/pdf',
+      { from, to, userIds: userIds?.length ? userIds : null, projectIds: projectIds?.length ? projectIds : null },
+      'team_report.pdf'),
 
   // Audit logs (admin)
   getAuditLogs: (page = 1, pageSize = 50) =>

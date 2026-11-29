@@ -17,6 +17,7 @@ class DeviceIdentity {
   static const _tokenKey = 'worktime_token';
   static const _userKey = 'worktime_user_id';
   static const _emailKey = 'worktime_email';
+  static const _roleKey = 'worktime_role';
   static const _lastSyncKey = 'worktime_last_sync';
 
   /// Значение по умолчанию для эмулятора Android: хост-машина видна ему
@@ -46,20 +47,24 @@ class DeviceIdentity {
 
   String? token() => _prefs.getString(_tokenKey);
 
-  Future<void> saveSession(String token, String userId, String email) async {
+  Future<void> saveSession(String token, String userId, String email, [String role = 'Employee']) async {
     await _prefs.setString(_tokenKey, token);
     await _prefs.setString(_userKey, userId);
     await _prefs.setString(_emailKey, email);
+    await _prefs.setString(_roleKey, role);
   }
 
   Future<void> clearSession() async {
     await _prefs.remove(_tokenKey);
     await _prefs.remove(_userKey);
+    await _prefs.remove(_roleKey);
   }
 
   String? userId() => _prefs.getString(_userKey);
 
   String? email() => _prefs.getString(_emailKey);
+
+  String role() => _prefs.getString(_roleKey) ?? 'Employee';
 
   Future<void> saveUserId(String id) => _prefs.setString(_userKey, id);
 

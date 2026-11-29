@@ -75,12 +75,22 @@ $rep.projects | ForEach-Object {
     $_.employees | ForEach-Object { Write-Host "    - $($_.userName) work=$($_.totalWorkMinutes) break=$($_.totalBreakMinutes) days=$($_.daysWorked)" }
 }
 
-# --- FR15: employee exports own report to PDF and XLSX ---
-# -UseBasicParsing: иначе PowerShell спрашивает про движок IE и зависает
-$pdf = Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/api/reports/export/pdf?userId=$userId&from=$from&to=$to" -Headers $HE
-Write-Host "FR15 PDF export: $($pdf.StatusCode) content-type=$($pdf.Headers['Content-Type']) bytes=$($pdf.RawContentLength)"
+# --- FR15: admin exports report to PDF; employee exports to XLSX only ---
+# -UseBasicParsing:开始时 PowerShell 会尝试使用 IE 并挂起
+# PDF export is now Admin-only (GET). Employee can only use XLSX.
+$pdf = Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/api/reports/export/pdf?userId=$userId&from=$from&to=$to" -Headers $H
+Write-Host "FR15 PDF export (admin): $($pdf.StatusCode) content-type=$($pdf.Headers['Content-Type']) bytes=$($pdf.RawContentLength)"
+# Employee must be forbidden from PDF export
+try {
+    Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/api/reports/export/pdf?userId=$userId&from=$from&to=$to" -Headers $HE | Out-Null
+    Write-Host "FAIL FR15: employee was able to export PDF (should be 403)"
+} catch {
+    $code = $_.Exception.Response.StatusCode.value__
+    if ($code -eq 403) { Write-Host "OK FR15: employee PDF export blocked: HTTP $code" }
+    else { Write-Host "FAIL FR15: employee PDF export returned HTTP $code (expected 403)" }
+}
 $xlsx = Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/api/reports/export/xlsx?userId=$userId&from=$from&to=$to" -Headers $HE
-Write-Host "FR15 XLSX export: $($xlsx.StatusCode) content-type=$($xlsx.Headers['Content-Type']) bytes=$($xlsx.RawContentLength)"
+Write-Host "FR15 XLSX export (employee): $($xlsx.StatusCode) content-type=$($xlsx.Headers['Content-Type']) bytes=$($xlsx.RawContentLength)"
 
 # --- FR7: employee cannot edit an event outside the edit window ---
 # Create an event 10 days ago (outside the 7-day window) as admin,
@@ -108,12 +118,46 @@ try {
     $code = $_.Exception.Response.StatusCode.value__
     Write-Host "OK FR7 blocked employee edit of old event: HTTP $code"
 }
+
+# --- FR7 (new): employee cannot edit ANY event (even today's) ---
+$todayEvent = Invoke-RestMethod -Uri "$baseUrl/api/WorkEvents" -Method Post -Headers $H -Body (@{
+    id = [Guid]::NewGuid().ToString()
+    userId = $userId
+    deviceId = $deviceId
+    type = "StartWork"
+    timestamp = $now.ToString("o")
+    createdAt = $now.ToString("o")
+    deviceSeq = (Get-Random -Minimum 1000 -Maximum 99999)
+    projectId = $projectId
+} | ConvertTo-Json)
+try {
+    Invoke-RestMethod -Uri "$baseUrl/api/WorkEvents/$($todayEvent.id)" -Method Put -Headers $HE -Body (@{ timestamp = $now.AddHours(1).ToString("o"); projectId = $projectId } | ConvertTo-Json) -ContentType "application/json" | Out-Null
+    Write-Host "FAIL: employee edited a fresh event (Employee must never edit)"
+} catch {
+    $code = $_.Exception.Response.StatusCode.value__
+    Write-Host "OK employee cannot edit fresh event: HTTP $code"
+}
 # admin must be allowed
 try {
     Invoke-RestMethod -Uri "$baseUrl/api/WorkEvents/$targetId" -Method Put -Headers $H -Body $upd -ContentType "application/json" | Out-Null
     Write-Host "OK FR7 admin may edit any period"
 } catch {
     Write-Host "FAIL FR7 admin edit: $($_.Exception.Message)"
+}
+
+# --- Project members: Admin can manage, Employee cannot ---
+try {
+    Invoke-RestMethod -Uri "$baseUrl/api/projects/$projectId/members" -Headers $HE | Out-Null
+    Write-Host "FAIL: employee can read project members (should be 403)"
+} catch {
+    $code = $_.Exception.Response.StatusCode.value__
+    Write-Host "OK employee cannot read project members: HTTP $code"
+}
+try {
+    Invoke-RestMethod -Uri "$baseUrl/api/projects/$projectId/members" -Headers $H | Out-Null
+    Write-Host "OK admin can read project members"
+} catch {
+    Write-Host "FAIL admin read project members: $($_.Exception.Message)"
 }
 
 # --- FR16: PUT /api/users/{id} with isBlocked ---

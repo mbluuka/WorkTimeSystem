@@ -24,16 +24,82 @@ public class PeriodEditGuardTests
         return new PeriodEditGuard(config);
     }
 
+    // ============================================================
+    // Employee: правка и удаление запрещены всегда
+    // ============================================================
+
     [Theory]
-    [InlineData("Admin")]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(-6)]
+    [InlineData(-30)]
+    [InlineData(-400)]
+    public void Employee_CanNeverEdit(int daysBack)
+    {
+        var guard = CreateGuard(windowDays: 7);
+
+        var error = guard.CheckEdit("Employee", DateTime.UtcNow.AddDays(daysBack));
+
+        Assert.NotNull(error);
+        Assert.Contains("Сотрудник не может", error);
+    }
+
+    [Fact]
+    public void Employee_Blocked_EvenForMomentsOldRecord()
+    {
+        var guard = CreateGuard(windowDays: 7);
+
+        // Запись, созданная секунду назад, сотруднику тоже недоступна.
+        Assert.NotNull(guard.CheckEdit("Employee", DateTime.UtcNow.AddSeconds(-1)));
+    }
+
+    [Theory]
+    [InlineData("UnknownRole")]
+    [InlineData("Viewer")]
+    public void AnyNonManagerNonAdminRole_IsBlocked(string role)
+    {
+        var guard = CreateGuard(windowDays: 7);
+
+        Assert.NotNull(guard.CheckEdit(role, DateTime.UtcNow.AddDays(-1)));
+    }
+
+    // ============================================================
+    // Manager: окно редактирования
+    // ============================================================
+
+    [Theory]
     [InlineData("Manager")]
-    [InlineData("Employee")]
-    public void RecentRecord_IsEditableByAnyRole(string role)
+    [InlineData("Admin")]
+    public void RecentRecord_IsEditableByManagerAndAdmin(string role)
     {
         var guard = CreateGuard(windowDays: 7);
 
         Assert.Null(guard.CheckEdit(role, DateTime.UtcNow.AddDays(-1)));
     }
+
+    [Fact]
+    public void Manager_CanEditInsideWindow()
+    {
+        var guard = CreateGuard(windowDays: 7);
+
+        // Чуть внутри окна — правка разрешена.
+        Assert.Null(guard.CheckEdit("Manager", DateTime.UtcNow.AddDays(-6)));
+    }
+
+    [Fact]
+    public void Manager_BlockedOutsideWindow()
+    {
+        var guard = CreateGuard(windowDays: 7);
+
+        var error = guard.CheckEdit("Manager", DateTime.UtcNow.AddDays(-30));
+
+        Assert.NotNull(error);
+        Assert.Contains("7", error);
+    }
+
+    // ============================================================
+    // Admin: без ограничений
+    // ============================================================
 
     [Fact]
     public void Admin_CanEditOldRecord()
@@ -43,27 +109,9 @@ public class PeriodEditGuardTests
         Assert.Null(guard.CheckEdit("Admin", DateTime.UtcNow.AddDays(-400)));
     }
 
-    [Theory]
-    [InlineData("Employee")]
-    [InlineData("Manager")]
-    public void OldRecord_IsBlockedForNonAdmin(string role)
-    {
-        var guard = CreateGuard(windowDays: 7);
-
-        var error = guard.CheckEdit(role, DateTime.UtcNow.AddDays(-30));
-
-        Assert.NotNull(error);
-        Assert.Contains("7", error);
-    }
-
-    [Fact]
-    public void RecordInsideWindow_IsEditable()
-    {
-        var guard = CreateGuard(windowDays: 7);
-
-        // Чуть внутри окна — правка разрешена.
-        Assert.Null(guard.CheckEdit("Employee", DateTime.UtcNow.AddDays(-6)));
-    }
+    // ============================================================
+    // Конфигурация окна
+    // ============================================================
 
     [Fact]
     public void Missing_Config_UsesDefaultWindow()
@@ -89,8 +137,8 @@ public class PeriodEditGuardTests
         var guard = CreateGuard(windowDays: 30);
 
         Assert.Equal(30, guard.WindowDays);
-        Assert.Null(guard.CheckEdit("Employee", DateTime.UtcNow.AddDays(-10)));
-        Assert.NotNull(guard.CheckEdit("Employee", DateTime.UtcNow.AddDays(-60)));
+        Assert.Null(guard.CheckEdit("Manager", DateTime.UtcNow.AddDays(-10)));
+        Assert.NotNull(guard.CheckEdit("Manager", DateTime.UtcNow.AddDays(-60)));
     }
 
     [Fact]
@@ -102,6 +150,6 @@ public class PeriodEditGuardTests
             DateTime.UtcNow.AddDays(-30),
             DateTimeKind.Unspecified);
 
-        Assert.NotNull(guard.CheckEdit("Employee", oldUnspecified));
+        Assert.NotNull(guard.CheckEdit("Manager", oldUnspecified));
     }
 }

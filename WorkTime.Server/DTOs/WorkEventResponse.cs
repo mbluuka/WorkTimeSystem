@@ -22,4 +22,7 @@ public class WorkEventResponse
 
     // Проект, к которому относится событие
     public Guid? ProjectId { get; set; }
+
+    // Имя пользователя для AdminView (FR10)
+    public string? UserName { get; set; }
 }

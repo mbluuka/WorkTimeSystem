@@ -108,15 +108,15 @@ public class WorkEventsController : ControllerBase
         // Validate project if specified
         if (workEvent.ProjectId.HasValue)
         {
-            var projectExists = await _dbContext.Projects
-                .AnyAsync(p => p.Id == workEvent.ProjectId);
+            var projectError = await ValidateProjectAccessAsync(
+                workEvent.ProjectId.Value,
+                workEvent.UserId,
+                currentUserId,
+                currentRole);
 
-            if (!projectExists)
+            if (projectError is not null)
             {
-                return BadRequest(new
-                {
-                    message = "Project does not exist."
-                });
+                return BadRequest(new { message = projectError });
             }
         }
 
@@ -247,19 +247,29 @@ public class WorkEventsController : ControllerBase
     // ============================================================
 
     [HttpGet]
-    public async Task<ActionResult<IEnumerable<WorkEventResponse>>> GetAll()
+    public async Task<ActionResult<IEnumerable<WorkEventResponse>>> GetAll(
+        [FromQuery] Guid? userId = null)
     {
         if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
         {
             return Unauthorized();
         }
 
-        IQueryable<WorkEvent> query =
-            _dbContext.WorkEvents.AsNoTracking();
+        // Привилегированным ролям имя пользователя нужно для отображения
+        // истории всей команды; Employee эти данные не видят.
+        IQueryable<WorkEvent> query = IsPrivilegedRole(currentRole)
+            ? _dbContext.WorkEvents.AsNoTracking().Include(x => x.User)
+            : _dbContext.WorkEvents.AsNoTracking();
 
         if (!IsPrivilegedRole(currentRole))
         {
             query = query.Where(x => x.UserId == currentUserId);
+        }
+        else if (userId.HasValue && userId.Value != Guid.Empty)
+        {
+            // Админ и руководитель могут отфильтровать историю по конкретному
+            // сотруднику (загруженность отдельного пользователя).
+            query = query.Where(x => x.UserId == userId.Value);
         }
 
         var events = await query
@@ -320,15 +330,15 @@ public class WorkEventsController : ControllerBase
         // Validate project if specified
         if (req.ProjectId.HasValue)
         {
-            var projectExists = await _dbContext.Projects
-                .AnyAsync(p => p.Id == req.ProjectId);
+            var projectError = await ValidateProjectAccessAsync(
+                req.ProjectId.Value,
+                workEvent.UserId,
+                currentUserId,
+                currentRole);
 
-            if (!projectExists)
+            if (projectError is not null)
             {
-                return BadRequest(new
-                {
-                    message = "Project does not exist."
-                });
+                return BadRequest(new { message = projectError });
             }
         }
 
@@ -933,7 +943,8 @@ public class WorkEventsController : ControllerBase
             SyncedAt = workEvent.SyncedAt,
             ServerReceivedAt = workEvent.ServerReceivedAt,
             ServerOrder = workEvent.ServerOrder,
-            ProjectId = workEvent.ProjectId
+            ProjectId = workEvent.ProjectId,
+            UserName = workEvent.User?.FullName ?? workEvent.User?.Email ?? workEvent.User?.Name
         };
     }
 
@@ -963,5 +974,64 @@ public class WorkEventsController : ControllerBase
                 statusCode,
                 "application/json",
                 bytes));
+    }
+
+    /// <summary>
+    /// Проверка доступа пользователя к проекту для WorkEvent.
+    /// Admin — всегда. Manager — свой проект или общий. Employee — только
+    /// явно добавленные проекты.
+    /// </summary>
+    private async Task<string?> ValidateProjectAccessAsync(
+        Guid projectId,
+        Guid eventUserId,
+        Guid currentUserId,
+        string currentRole)
+    {
+        // Admin может привязывать событие к любому проекту
+        if (currentRole == "Admin")
+        {
+            var exists = await _dbContext.Projects.AnyAsync(p => p.Id == projectId);
+            return exists ? null : "Project does not exist.";
+        }
+
+        var project = await _dbContext.Projects
+            .AsNoTracking()
+            .Include(p => p.Members)
+            .FirstOrDefaultAsync(p => p.Id == projectId);
+
+        if (project is null)
+            return "Project does not exist.";
+
+        // Если проект не ограничен участниками — доступен всем
+        if (project.Members.Count == 0)
+            return null;
+
+        // EventUserId — это кто создаёт запись. Проверяем, что этот пользователь
+        // имеет доступ к проекту.
+        var userIdInEvent = eventUserId;
+        var isManager = currentRole == "Manager" && project.ManagerId == userIdInEvent;
+        var isInMembers = project.Members.Any(m => m.UserId == userIdInEvent);
+
+        if (!isManager && !isInMembers)
+            return "You do not have access to this project.";
+
+        return null;
+    }
+
+    private static bool IsProjectAccessible(
+        Project project,
+        Guid userId,
+        string role)
+    {
+        if (role == "Admin")
+            return true;
+
+        if (project.ManagerId == userId)
+            return true;
+
+        if (project.Members.Count == 0)
+            return true;
+
+        return project.Members.Any(m => m.UserId == userId);
     }
 }

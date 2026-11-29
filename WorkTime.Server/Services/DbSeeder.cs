@@ -24,9 +24,17 @@ public static class DbSeeder
         await EnsureDeviceAsync(db, manager.Id, "Manager Device (Windows)", "Windows");
 
         // Проекты нужны, чтобы сводный отчёт по проектам (FR14) был проверяем сразу после запуска.
-        await EnsureProjectAsync(db, "Внутренние процессы", "Администрирование и поддержка", admin.Id);
-        await EnsureProjectAsync(db, "Разработка мобильного клиента", "Flutter-приложение для Android", manager.Id);
-        await EnsureProjectAsync(db, "Десктоп для RED OS", "Avalonia-клиент под отечественные ОС", manager.Id);
+        var internalProject = await EnsureProjectAsync(db, "Внутренние процессы", "Администрирование и поддержка", admin.Id);
+        var mobileProject = await EnsureProjectAsync(db, "Разработка мобильного клиента", "Flutter-приложение для Android", manager.Id);
+        var redOsProject = await EnsureProjectAsync(db, "Десктоп для RED OS", "Avalonia-клиент под отечественные ОС", manager.Id);
+
+        // Жёсткая привязка сотрудников к проектам: тестовый сотрудник видит
+        // только «Внутренние процессы» и «Разработка мобильного клиента».
+        await EnsureProjectMemberAsync(db, internalProject.Id, employee.Id);
+        await EnsureProjectMemberAsync(db, mobileProject.Id, employee.Id);
+        await EnsureProjectMemberAsync(db, mobileProject.Id, manager.Id);
+        await EnsureProjectMemberAsync(db, redOsProject.Id, manager.Id);
+        await EnsureProjectMemberAsync(db, internalProject.Id, admin.Id);
 
         Console.WriteLine("[Seed] Admin: admin@worktime.local / Admin@123");
         Console.WriteLine("[Seed] Manager: manager@worktime.local / Manager@123");
@@ -85,17 +93,17 @@ public static class DbSeeder
         await db.SaveChangesAsync();
     }
 
-    private static async Task EnsureProjectAsync(
+    private static async Task<Project> EnsureProjectAsync(
         WorkTimeDbContext db,
         string projectName,
         string? description,
         Guid managerId)
     {
-        var exists = await db.Projects.AnyAsync(p => p.Name == projectName);
-        if (exists)
-            return;
+        var existing = await db.Projects.FirstOrDefaultAsync(p => p.Name == projectName);
+        if (existing is not null)
+            return existing;
 
-        db.Projects.Add(new Project
+        var project = new Project
         {
             Id = Guid.NewGuid(),
             Name = projectName,
@@ -103,6 +111,28 @@ public static class DbSeeder
             ManagerId = managerId,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
+        };
+
+        db.Projects.Add(project);
+        await db.SaveChangesAsync();
+
+        return project;
+    }
+
+    private static async Task EnsureProjectMemberAsync(
+        WorkTimeDbContext db,
+        Guid projectId,
+        Guid userId)
+    {
+        var exists = await db.ProjectMembers
+            .AnyAsync(m => m.ProjectId == projectId && m.UserId == userId);
+        if (exists)
+            return;
+
+        db.ProjectMembers.Add(new ProjectMember
+        {
+            ProjectId = projectId,
+            UserId = userId
         });
 
         await db.SaveChangesAsync();

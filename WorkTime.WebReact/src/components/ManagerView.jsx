@@ -82,7 +82,6 @@ function EmployeeDetail({ user, from, to, onBack }) {
       <div className="card-header">
         <h2>👤 {user.fullName || user.email}</h2>
         <div>
-          <button className="btn btn-small btn-outline" onClick={() => handleExport('pdf')}>📄 PDF</button>
           <button className="btn btn-small btn-outline" onClick={() => handleExport('xlsx')}>📊 XLSX</button>
           <button className="btn btn-small" onClick={onBack}>← Назад</button>
         </div>
@@ -254,7 +253,6 @@ export default function ManagerView({ user }) {
             <button className="btn btn-primary" onClick={loadTeamReport} disabled={loading}>
               {loading ? 'Загрузка...' : 'Сформировать'}
             </button>
-            <button className="btn btn-outline" onClick={() => handleExportTeam('pdf')}>📄 PDF</button>
             <button className="btn btn-outline" onClick={() => handleExportTeam('xlsx')}>📊 XLSX</button>
           </div>
         </div>

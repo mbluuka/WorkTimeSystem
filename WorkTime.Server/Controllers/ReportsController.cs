@@ -214,7 +214,9 @@ public class ReportsController : ControllerBase
         if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
             return Unauthorized();
 
-        if (!CanAccessData(currentUserId, currentRole, userId))
+        // PDF-отчёт — привилегия администратора (расширенный экспорт:
+        // POST /export/pdf). Обычный пользователь скачивает только XLSX.
+        if (currentRole != "Admin")
             return Forbid();
 
         var events = await _dbContext.WorkEvents
@@ -400,6 +402,141 @@ public class ReportsController : ControllerBase
         var fileName = $"report_{userId:D}_{now}.xlsx";
 
         return File(ms.ToArray(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+    }
+
+    /// <summary>
+    /// Расширенный экспорт PDF (только Admin). Позволяет выбрать диапазон
+    /// дат, пользователей и проекты. Отчёт группируется по пользователям,
+    /// внутри — по проектам.
+    /// </summary>
+    [HttpPost("export/pdf")]
+    public async Task<IActionResult> ExportPdfAdmin([FromBody] ReportExportRequest req)
+    {
+        if (!TryGetCurrentUser(out _, out var currentRole))
+            return Unauthorized();
+
+        // Расширенный сводный экспорт — привилегия администратора.
+        if (currentRole != "Admin")
+            return Forbid();
+
+        var eventsQuery = _dbContext.WorkEvents
+            .AsNoTracking()
+            .Where(w => w.Timestamp >= req.From && w.Timestamp <= req.To);
+
+        if (req.UserIds != null && req.UserIds.Any())
+            eventsQuery = eventsQuery.Where(w => req.UserIds.Contains(w.UserId));
+
+        if (req.ProjectIds != null && req.ProjectIds.Any())
+            eventsQuery = eventsQuery.Where(w => w.ProjectId.HasValue && req.ProjectIds.Contains(w.ProjectId.Value));
+
+        var events = await eventsQuery.OrderBy(w => w.UserId).ThenBy(w => w.Timestamp).ToListAsync();
+
+        var userIds = events.Select(e => e.UserId).Distinct().ToList();
+        var users = await _dbContext.Users
+            .AsNoTracking()
+            .Where(u => userIds.Contains(u.Id))
+            .ToDictionaryAsync(u => u.Id, u => u.FullName ?? u.Email);
+
+        var projectIds = events.Where(e => e.ProjectId.HasValue).Select(e => e.ProjectId!.Value).Distinct().ToList();
+        var projects = projectIds.Any()
+            ? await _dbContext.Projects
+                .AsNoTracking()
+                .Where(p => projectIds.Contains(p.Id))
+                .ToDictionaryAsync(p => p.Id, p => p.Name)
+            : new Dictionary<Guid, string>();
+
+        QuestPDF.Settings.License = LicenseType.Community;
+
+        var document = Document.Create(container =>
+        {
+            container.Page(page =>
+            {
+                page.Size(PageSizes.A4);
+                page.Margin(2, Unit.Centimetre);
+                page.PageColor(Colors.White);
+                page.DefaultTextStyle(x => x.FontSize(10));
+
+                page.Header()
+                    .Text("WorkTime — Сводный отчёт рабочего времени")
+                    .SemiBold().FontSize(18).FontColor(Colors.Blue.Medium);
+
+                page.Content()
+                    .PaddingVertical(0.5f, Unit.Centimetre)
+                    .Column(col =>
+                    {
+                        col.Spacing(8);
+
+                        col.Item().Text($"Период: {req.From:dd.MM.yyyy} — {req.To:dd.MM.yyyy}").FontSize(12).Bold();
+                        col.Item().Text($"Всего сотрудников: {userIds.Count}").FontSize(11);
+                        col.Item().Text($"Всего записей: {events.Count}").FontSize(11);
+
+                        // Группировка по пользователям
+                        foreach (var userGroup in events.GroupBy(e => e.UserId))
+                        {
+                            var userName = users.GetValueOrDefault(userGroup.Key, "Неизвестно");
+                            var userEvents = userGroup.ToList();
+                            var summary = BuildSummary(userGroup.Key, userEvents, req.From, req.To);
+
+                            col.Item().PaddingTop(8).Text(userName).FontSize(13).Bold().FontColor(Colors.Blue.Darken2);
+                            col.Item().Text($"  Отработано: {summary.TotalWorkHours} ч | Перерывы: {summary.TotalBreakMinutes} мин | Дней: {summary.Days.Count}").FontSize(10);
+
+                            // Группировка по проектам внутри пользователя
+                            var byProject = userEvents
+                                .GroupBy(e => e.ProjectId ?? Guid.Empty)
+                                .OrderByDescending(g => g.Count())
+                                .ToList();
+
+                            col.Item().Table(table =>
+                            {
+                                table.ColumnsDefinition(c =>
+                                {
+                                    c.RelativeColumn(3);
+                                    c.RelativeColumn(2);
+                                    c.RelativeColumn(2);
+                                });
+
+                                table.Header(header =>
+                                {
+                                    header.Cell().Text("Проект").Bold().FontColor(Colors.White);
+                                    header.Cell().Text("Работа (мин)").Bold().FontColor(Colors.White);
+                                    header.Cell().Text("Перерывы (мин)").Bold().FontColor(Colors.White);
+
+                                    header.Cell().Background(Colors.Blue.Medium).Padding(4);
+                                    header.Cell().Background(Colors.Blue.Medium).Padding(4);
+                                    header.Cell().Background(Colors.Blue.Medium).Padding(4);
+                                });
+
+                                foreach (var projGroup in byProject)
+                                {
+                                    var projectName = projGroup.Key == Guid.Empty
+                                        ? "Без проекта"
+                                        : projects.GetValueOrDefault(projGroup.Key, "Без проекта");
+                                    var projEvents = projGroup.ToList();
+                                    var projSummary = BuildSummary(userGroup.Key, projEvents, req.From, req.To);
+
+                                    table.Cell().Padding(3).Text(projectName);
+                                    table.Cell().Padding(3).Text(projSummary.TotalWorkMinutes.ToString());
+                                    table.Cell().Padding(3).Text(projSummary.TotalBreakMinutes.ToString());
+                                }
+                            });
+                        }
+                    });
+
+                page.Footer()
+                    .AlignCenter()
+                    .Text(x =>
+                    {
+                        x.Span("Страница ");
+                        x.CurrentPageNumber();
+                    });
+            });
+        });
+
+        var pdfBytes = document.GeneratePdf();
+        var now = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
+        var fileName = $"team_report_{now}.pdf";
+
+        return File(pdfBytes, "application/pdf", fileName);
     }
 
     // --- Helpers ---
