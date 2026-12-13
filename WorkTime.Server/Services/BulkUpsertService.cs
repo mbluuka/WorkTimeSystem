@@ -35,13 +35,13 @@ public class BulkUpsertService : IBulkUpsertService
                 await using (var createCmd = conn.CreateCommand())
                 {
                     createCmd.Transaction = transaction;
-                    createCmd.CommandText = "CREATE TEMP TABLE tmp_workevents (\"Id\" uuid PRIMARY KEY, \"UserId\" uuid, \"DeviceId\" uuid, \"Type\" int, \"Timestamp\" timestamp, \"CreatedAt\" timestamp, \"SyncedAt\" timestamp, \"DeviceSeq\" bigint, \"ServerReceivedAt\" timestamp, \"ProjectId\" uuid) ON COMMIT DROP;";
+                    createCmd.CommandText = "CREATE TEMP TABLE tmp_workevents (\"Id\" uuid PRIMARY KEY, \"UserId\" uuid, \"DeviceId\" uuid, \"Type\" int, \"Timestamp\" timestamp, \"CreatedAt\" timestamp, \"SyncedAt\" timestamp, \"DeviceSeq\" bigint, \"ServerReceivedAt\" timestamp, \"ProjectId\" uuid, \"TaskId\" uuid) ON COMMIT DROP;";
                     await createCmd.ExecuteNonQueryAsync(cancellationToken);
                 }
 
                 // COPY into temp table using NpgsqlBinaryImporter
                 var npgConnection = (NpgsqlConnection)conn;
-                await using (var writer = await npgConnection.BeginBinaryImportAsync("COPY tmp_workevents (\"Id\", \"UserId\", \"DeviceId\", \"Type\", \"Timestamp\", \"CreatedAt\", \"SyncedAt\", \"DeviceSeq\", \"ServerReceivedAt\", \"ProjectId\") FROM STDIN (FORMAT BINARY)", cancellationToken))
+                await using (var writer = await npgConnection.BeginBinaryImportAsync("COPY tmp_workevents (\"Id\", \"UserId\", \"DeviceId\", \"Type\", \"Timestamp\", \"CreatedAt\", \"SyncedAt\", \"DeviceSeq\", \"ServerReceivedAt\", \"ProjectId\", \"TaskId\") FROM STDIN (FORMAT BINARY)", cancellationToken))
                 {
                     foreach (var ev in list)
                     {
@@ -67,14 +67,15 @@ public class BulkUpsertService : IBulkUpsertService
                         writer.Write(ev.DeviceSeq, NpgsqlTypes.NpgsqlDbType.Bigint);
                         writer.Write(sra, NpgsqlTypes.NpgsqlDbType.Timestamp);
                         writer.Write(ev.ProjectId, NpgsqlTypes.NpgsqlDbType.Uuid);
+                        writer.Write(ev.TaskId, NpgsqlTypes.NpgsqlDbType.Uuid);
                     }
 
                     await writer.CompleteAsync(cancellationToken);
                 }
 
                 // ServerOrder is assigned by the sequence default; already-synced rows keep their order.
-                var upsertSql = "INSERT INTO \"WorkEvents\" (\"Id\", \"UserId\", \"DeviceId\", \"Type\", \"Timestamp\", \"CreatedAt\", \"SyncedAt\", \"DeviceSeq\", \"ServerReceivedAt\", \"ProjectId\") " +
-                                "SELECT \"Id\", \"UserId\", \"DeviceId\", \"Type\", \"Timestamp\", \"CreatedAt\", \"SyncedAt\", \"DeviceSeq\", \"ServerReceivedAt\", \"ProjectId\" FROM tmp_workevents " +
+                var upsertSql = "INSERT INTO \"WorkEvents\" (\"Id\", \"UserId\", \"DeviceId\", \"Type\", \"Timestamp\", \"CreatedAt\", \"SyncedAt\", \"DeviceSeq\", \"ServerReceivedAt\", \"ProjectId\", \"TaskId\") " +
+                                "SELECT \"Id\", \"UserId\", \"DeviceId\", \"Type\", \"Timestamp\", \"CreatedAt\", \"SyncedAt\", \"DeviceSeq\", \"ServerReceivedAt\", \"ProjectId\", \"TaskId\" FROM tmp_workevents " +
                                 "ON CONFLICT (\"Id\") DO UPDATE SET " +
                                 "\"UserId\" = EXCLUDED.\"UserId\", " +
                                 "\"DeviceId\" = EXCLUDED.\"DeviceId\", " +
@@ -84,7 +85,8 @@ public class BulkUpsertService : IBulkUpsertService
                                 "\"SyncedAt\" = EXCLUDED.\"SyncedAt\", " +
                                 "\"DeviceSeq\" = EXCLUDED.\"DeviceSeq\", " +
                                 "\"ServerReceivedAt\" = EXCLUDED.\"ServerReceivedAt\", " +
-                                "\"ProjectId\" = EXCLUDED.\"ProjectId\";";
+                                "\"ProjectId\" = EXCLUDED.\"ProjectId\", " +
+                                "\"TaskId\" = EXCLUDED.\"TaskId\";";
 
                 await using (var upsertCmd = conn.CreateCommand())
                 {

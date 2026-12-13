@@ -21,26 +21,25 @@ export default function App() {
     return <Login onLogin={handleLogin} />
   }
 
+  // Director — суперпользователь: видит и админку, и управление проектами/задачами.
+  const isDirector = user.role === 'Director'
+  const isAdmin = user.role === 'Admin' || isDirector
+  const isManager = user.role === 'Manager' || isDirector
+
   return (
     <div className="app">
-      {user.role === 'Admin' && (
-        <>
-          <Dashboard onLogout={handleLogout} />
-          <div className="container">
-            <AdminView user={user} />
-          </div>
-        </>
+      <Dashboard onLogout={handleLogout} />
+
+      {isManager && (
+        <div className="container">
+          <ManagerView user={user} />
+        </div>
       )}
-      {user.role === 'Manager' && (
-        <>
-          <Dashboard onLogout={handleLogout} />
-          <div className="container">
-            <ManagerView user={user} />
-          </div>
-        </>
-      )}
-      {user.role === 'Employee' && (
-        <Dashboard onLogout={handleLogout} />
+
+      {isAdmin && (
+        <div className="container">
+          <AdminView user={user} />
+        </div>
       )}
     </div>
   )

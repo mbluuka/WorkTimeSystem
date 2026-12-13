@@ -10,6 +10,8 @@ using WorkTime.Client.Storage;
 // WorkTime Console Client
 // Local-first: все события сохраняются в SQLite, синхронизация
 // выполняется при наличии соединения с сервером.
+// Учёт времени ведётся по задачам проектов: пользователь выбирает
+// доступный проект → задачу и ставит её на паузу/продолжает.
 // ============================================================
 
 var httpClient = new HttpClient
@@ -26,13 +28,17 @@ if (userId == Guid.Empty)
     return;
 }
 
-    await using var db = new LocalDbContext();
+await using var db = new LocalDbContext();
 
-    var store = new LocalEventStore(db);
+var store = new LocalEventStore(db);
 
-    await store.InitializeAsync();
+await store.InitializeAsync();
 
-    var syncService = new SyncService(store, httpClient, token);
+var syncService = new SyncService(store, httpClient, token);
+var taskApi = new TaskApi(httpClient);
+
+// Выбранная задача: время пишется на неё, проект подставляется сервером.
+TaskInfo? selectedTask = null;
 
 Console.WriteLine();
 Console.WriteLine($"Пользователь: {userId}");
@@ -43,13 +49,19 @@ while (true)
 {
     Console.Clear();
 
-    Console.WriteLine("1 — Начать работу");
-    Console.WriteLine("2 — Начать перерыв");
-    Console.WriteLine("3 — Закончить перерыв");
-    Console.WriteLine("4 — Закончить работу");
-    Console.WriteLine("5 — Показать локальные события");
-    Console.WriteLine("6 — Синхронизировать события");
+    Console.WriteLine("1 — Выбрать проект и задачу");
+    Console.WriteLine("2 — Начать/продолжить работу над задачей");
+    Console.WriteLine("3 — Поставить задачу на паузу");
+    Console.WriteLine("4 — Завершить задачу");
+    Console.WriteLine("5 — Добавить подзадачу (что сделано и время)");
+    Console.WriteLine("6 — Мои задачи");
+    Console.WriteLine("7 — Показать локальные события");
+    Console.WriteLine("8 — Синхронизировать события");
     Console.WriteLine("0 — Выход");
+    Console.WriteLine();
+    Console.WriteLine(selectedTask is null
+        ? "Задача: не выбрана"
+        : $"Задача: {selectedTask.Title} · {selectedTask.ProjectName}");
     Console.WriteLine();
 
     Console.Write("Выберите действие: ");
@@ -59,47 +71,56 @@ while (true)
     switch (choice)
     {
         case "1":
-            await CreateEventAsync(
-                store,
-                db,
-                userId,
-                deviceId,
-                WorkEventType.StartWork);
+            selectedTask = await ChooseTaskAsync(taskApi, selectedTask);
             break;
 
         case "2":
             await CreateEventAsync(
                 store,
-                db,
+                syncService,
+                taskApi,
                 userId,
                 deviceId,
-                WorkEventType.StartBreak);
+                WorkEventType.StartWork,
+                selectedTask);
             break;
 
         case "3":
             await CreateEventAsync(
                 store,
-                db,
+                syncService,
+                taskApi,
                 userId,
                 deviceId,
-                WorkEventType.EndBreak);
+                WorkEventType.StartBreak,
+                selectedTask);
             break;
 
         case "4":
             await CreateEventAsync(
                 store,
-                db,
+                syncService,
+                taskApi,
                 userId,
                 deviceId,
-                WorkEventType.EndWork);
+                WorkEventType.EndWork,
+                selectedTask);
             break;
 
         case "5":
+            await AddSubtaskAsync(taskApi, selectedTask);
+            break;
+
+        case "6":
+            await ShowMyTasksAsync(taskApi);
+            break;
+
+        case "7":
             await ShowEventsAsync(store);
 
             break;
 
-        case "6":
+        case "8":
             await syncService.SyncPendingEventsAsync();
             Pause();
             break;
@@ -298,14 +319,209 @@ static string ReadPassword()
     return password;
 }
 
+// ============================================================
+// Задачи
+// ============================================================
+
+static async Task<TaskInfo?> ChooseTaskAsync(TaskApi taskApi, TaskInfo? current)
+{
+    var projects = await taskApi.GetProjectsAsync();
+
+    if (projects is null)
+    {
+        Console.WriteLine();
+        Console.WriteLine("Сервер недоступен — выбрать задачу нельзя. Работайте офлайн.");
+        Pause();
+        return current;
+    }
+
+    if (projects.Count == 0)
+    {
+        Console.WriteLine();
+        Console.WriteLine("Доступных проектов нет.");
+        Pause();
+        return current;
+    }
+
+    Console.WriteLine();
+    Console.WriteLine("Доступные проекты:");
+    Console.WriteLine();
+
+    for (var i = 0; i < projects.Count; i++)
+    {
+        var role = projects[i].MyRole == "Manager" ? " — ответственный" : string.Empty;
+        Console.WriteLine($"  {i + 1}. {projects[i].Name}{role}");
+    }
+
+    Console.WriteLine();
+    Console.Write("Номер проекта (Enter — отмена): ");
+
+    if (!int.TryParse(Console.ReadLine(), out var projectIndex) ||
+        projectIndex < 1 || projectIndex > projects.Count)
+    {
+        return current;
+    }
+
+    var project = projects[projectIndex - 1];
+    var tasks = await taskApi.GetMyTasksAsync(project.Id);
+
+    if (tasks is null)
+    {
+        Console.WriteLine("Не удалось загрузить задачи проекта.");
+        Pause();
+        return current;
+    }
+
+    if (tasks.Count == 0)
+    {
+        Console.WriteLine();
+        Console.WriteLine("В этом проекте нет задач, доступных вам.");
+        Pause();
+        return current;
+    }
+
+    Console.WriteLine();
+    Console.WriteLine($"Задачи проекта «{project.Name}»:");
+    Console.WriteLine();
+
+    for (var i = 0; i < tasks.Count; i++)
+    {
+        var t = tasks[i];
+        var access = t.CanTrack ? string.Empty : " [только просмотр]";
+        var assignee = t.AssigneeName is null ? "общий пул" : t.AssigneeName;
+        Console.WriteLine($"  {i + 1}. {t.Title}{access}");
+        Console.WriteLine($"     срок до {t.DueDate.ToLocalTime():dd.MM.yyyy} · " +
+                          $"{assignee} · таймер {Minutes(t.TrackedMinutes)} · " +
+                          $"подзадачи {Minutes(t.SubtaskMinutes)}");
+    }
+
+    Console.WriteLine();
+    Console.Write("Номер задачи (Enter — отмена): ");
+
+    if (!int.TryParse(Console.ReadLine(), out var taskIndex) ||
+        taskIndex < 1 || taskIndex > tasks.Count)
+    {
+        return current;
+    }
+
+    var selected = tasks[taskIndex - 1];
+
+    if (!selected.CanTrack)
+    {
+        Console.WriteLine();
+        Console.WriteLine("Эту задачу нельзя учитывать: она назначена другому сотруднику.");
+        Pause();
+        return current;
+    }
+
+    Console.WriteLine();
+    Console.WriteLine($"Выбрана задача: {selected.Title}");
+
+    return selected;
+}
+
+static async Task ShowMyTasksAsync(TaskApi taskApi)
+{
+    var tasks = await taskApi.GetMyTasksAsync();
+
+    Console.WriteLine();
+
+    if (tasks is null)
+    {
+        Console.WriteLine("Сервер недоступен — список задач не получен.");
+        Pause();
+        return;
+    }
+
+    if (tasks.Count == 0)
+    {
+        Console.WriteLine("Доступных задач нет.");
+        Pause();
+        return;
+    }
+
+    Console.WriteLine("Мои задачи:");
+    Console.WriteLine();
+
+    foreach (var t in tasks)
+    {
+        var access = t.CanTrack ? "можно учитывать" : "только просмотр";
+        Console.WriteLine($"[{StatusLabel(t.Status)}] {t.Title} · {t.ProjectName}");
+        Console.WriteLine($"     срок до {t.DueDate.ToLocalTime():dd.MM.yyyy} · " +
+                          $"таймер {Minutes(t.TrackedMinutes)} · " +
+                          $"подзадачи {Minutes(t.SubtaskMinutes)} ({t.SubtaskCount}) · {access}");
+    }
+
+    Pause();
+}
+
+static async Task AddSubtaskAsync(TaskApi taskApi, TaskInfo? task)
+{
+    Console.WriteLine();
+
+    if (task is null)
+    {
+        Console.WriteLine("Сначала выберите задачу (пункт 1).");
+        Pause();
+        return;
+    }
+
+    Console.Write("Что сделано: ");
+    var title = Console.ReadLine()?.Trim() ?? string.Empty;
+
+    if (title.Length == 0)
+    {
+        Console.WriteLine("Заголовок обязателен.");
+        Pause();
+        return;
+    }
+
+    Console.Write("Описание результата (можно пусто): ");
+    var description = Console.ReadLine()?.Trim();
+
+    Console.Write("Затрачено минут (например 45): ");
+    if (!int.TryParse(Console.ReadLine(), out var minutes) || minutes < 0)
+    {
+        Console.WriteLine("Нужно целое число минут.");
+        Pause();
+        return;
+    }
+
+    var ok = await taskApi.CreateSubtaskAsync(
+        task.Id,
+        title,
+        string.IsNullOrWhiteSpace(description) ? null : description,
+        minutes);
+
+    Console.WriteLine();
+    Console.WriteLine(ok
+        ? "Подзадача сохранена."
+        : "Не удалось сохранить подзадачу: нет связи или не хватает прав.");
+
+    Pause();
+}
+
+// ============================================================
+// События
+// ============================================================
+
 static async Task CreateEventAsync(
     LocalEventStore store,
-    LocalDbContext db,
+    SyncService syncService,
+    TaskApi taskApi,
     Guid userId,
     Guid deviceId,
     WorkEventType type,
-    Guid? projectId = null)
+    TaskInfo? task)
 {
+    if (task is null)
+    {
+        Console.WriteLine();
+        Console.WriteLine("Сначала выберите задачу (пункт 1): время учитывается по задаче.");
+        Pause();
+        return;
+    }
+
     var now = DateTime.UtcNow;
 
     var seq = await store.NextDeviceSeqAsync();
@@ -320,20 +536,29 @@ static async Task CreateEventAsync(
         CreatedAt = now,
         SyncStatus = SyncStatus.Pending,
         DeviceSeq = seq,
-        ProjectId = projectId
+        ProjectId = task.ProjectId,
+        TaskId = task.Id
     };
 
     await store.AddAsync(workEvent);
+
+    // Статус задачи на сервере — чтобы панель руководителя видела «в работе»
+    // и «на паузе» сразу. Офлайн-ошибка не критична: событие уйдёт позже.
+    await taskApi.UpdateTaskStatusAsync(task.Id, StatusForEvent(type));
 
     Console.WriteLine();
     Console.WriteLine("Событие сохранено локально.");
     Console.WriteLine();
     Console.WriteLine($"Тип:       {workEvent.Type}");
+    Console.WriteLine($"Задача:    {task.Title}");
+    Console.WriteLine($"Проект:    {task.ProjectName}");
     Console.WriteLine($"Время:     {workEvent.Timestamp:u}");
     Console.WriteLine($"Статус:    {workEvent.SyncStatus}");
     Console.WriteLine($"ID:        {workEvent.Id}");
     Console.WriteLine($"DeviceSeq: {workEvent.DeviceSeq}");
-    Console.WriteLine($"ProjectId: {workEvent.ProjectId ?? Guid.Empty}");
+
+    // Отправляем сразу: если связи нет, запись останется в Pending.
+    await syncService.SyncPendingEventsAsync();
 
     Pause();
 }
@@ -359,6 +584,7 @@ static async Task ShowEventsAsync(LocalEventStore store)
             $"{workEvent.Timestamp:u} | " +
             $"{workEvent.Type,-10} | " +
             $"{workEvent.SyncStatus,-8} | " +
+            $"{(workEvent.TaskId is null ? "без задачи" : workEvent.TaskId.ToString()),-36} | " +
             $"{workEvent.Id}");
     }
 
@@ -367,6 +593,31 @@ static async Task ShowEventsAsync(LocalEventStore store)
 
     Pause();
 }
+
+// ============================================================
+// Вспомогательное
+// ============================================================
+
+static string Minutes(long minutes) =>
+    minutes >= 60 ? $"{minutes / 60} ч {minutes % 60} мин" : $"{minutes} мин";
+
+static string StatusLabel(string status) => status switch
+{
+    "InProgress" => "в работе",
+    "Paused" => "на паузе",
+    "Done" => "завершена",
+    "Cancelled" => "отменена",
+    _ => "новая"
+};
+
+static string StatusForEvent(WorkEventType type) => type switch
+{
+    WorkEventType.StartWork => "InProgress",
+    WorkEventType.EndBreak => "InProgress",
+    WorkEventType.StartBreak => "Paused",
+    WorkEventType.EndWork => "Done",
+    _ => "InProgress"
+};
 
 static void Pause()
 {

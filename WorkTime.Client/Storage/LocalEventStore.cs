@@ -21,6 +21,7 @@ public class LocalEventStore
 		// появились позже — добавляем недостающие колонки вручную.
 		await EnsureColumnAsync("DeviceSeq", "INTEGER NOT NULL DEFAULT 0");
 		await EnsureColumnAsync("ProjectId", "TEXT NULL");
+		await EnsureColumnAsync("TaskId", "TEXT NULL");
 	}
 
 	public async Task<long> NextDeviceSeqAsync()

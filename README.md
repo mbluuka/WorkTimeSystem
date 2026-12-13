@@ -40,11 +40,55 @@ Local-first система учёта рабочего времени с офл�
 
 ## Ролевая модель
 
+Учёт времени ведётся **по задачам проектов**, а не по личному времени сотрудника:
+пользователь выбирает доступный проект → задачу → «Начать/Пауза/Продолжить/Завершить»,
+а по ходу работы добавляет подзадачи с затраченным временем и описанием результата.
+
 | Роль | Возможности |
 |------|------------|
-| **Employee** | Отметка начала/конца дня, перерывы, просмотр своих отчётов, экспорт XLSX своих записей. Видит **только те проекты, где он участник**. Редактирование и удаление записей **запрещено** (сервер отвечает 400, UI скрывает кнопки) |
-| **Manager** | Все возможности Employee + просмотр команды, сводные отчёты, экспорт XLSX любых записей, редактирование/удаление записей за последние 7 дней |
-| **Admin** | Все возможности Manager + управление пользователями (CRUD, блокировка), проекты и их участники, редактирование записей за **любой** период, PDF-экспорт (своих и сводный по команде с фильтром), аудит-логи |
+| **Employee** | Работа с задачами доступных проектов, подзадачи со временем, просмотр своих отчётов, экспорт XLSX своих записей. Видит **только те проекты, где он участник**. Редактирование и удаление записей **запрещено** (сервер отвечает 400, UI скрывает кнопки) |
+| **Manager** | Все возможности Employee + создание проектов и задач, назначение участников и ответственных, просмотр команды, сводные отчёты (в т.ч. по задачам), экспорт XLSX любых записей, редактирование/удаление записей за последние 7 дней |
+| **Admin** | Все возможности Manager + управление пользователями (CRUD, блокировка), редактирование записей за **любой** период, PDF-экспорт (своих и сводный по команде с фильтром), аудит-логи |
+| **Director** | Суперпользователь: все права Admin **и** Manager без ограничений периода (видит Dashboard, панель руководителя и админку) |
+
+### Проектные роли
+
+Помимо глобальной роли пользователь имеет роль внутри проекта (`ProjectMember.ProjectRole`):
+
+| Проектная роль | Возможности в проекте |
+|----------------|-----------------------|
+| **Member** | Видит проект и его задачи, выполняет назначенные/доступные задачи, ведёт подзадачи |
+| **Responsible** | Всё, что Member + создание задач в проекте, назначение исполнителей, управление статусами и отчёты по задачам проекта |
+
+Ответственный (Responsible) может сам выполнять задачи проекта, которые ему доступны.
+Доступ проверяется статическим `Services/ProjectAccess.cs` на сервере и дублируется в UI.
+
+### Задачи и подзадачи
+
+- **ProjectTask** — задача проекта: название, описание, срок (`StartDate`/`DueDate`,
+  число суток/месяцев задаёт создатель), статус (`New/InProgress/Paused/Done/Cancelled`),
+  исполнитель (может быть не задан — тогда задача доступна всем участникам проекта).
+- **TaskSubtask** — запись о работе над задачей: заголовок, текстовое описание
+  выполненного, затраченные минуты, флажок завершения.
+- **WorkEvent** получил необязательную ссылку `TaskId`; при её указании `ProjectId`
+  подставляется автоматически, а сервер проверяет, что пользователь вправе
+  отслеживать время по этой задаче.
+
+### Поддержка задач во всех клиентах
+
+Учёт времени по задачам реализован одинаково на всех платформах:
+
+| Клиент | Что сделано |
+|--------|-------------|
+| **Web (React PWA)** | Выбор проекта → задачи, «Начать/Пауза/Продолжить/Завершить», модалка подзадач, колонка задачи в истории, вкладки «Проекты/Задачи/Отчёты/Сотрудники» у Manager/Director, роли с Director в AdminView |
+| **Desktop (Windows / RED OS, Avalonia)** | Выпадающие списки «Проект» и «Задача» с наработкой и сроком, кнопки «Начать задачу / Пауза / Продолжить / Завершить задачу», окно подзадач (`SubtasksWindow.cs`), название задачи в истории; локальная SQLite-колонка `TaskId` + `TaskApi` |
+| **Console (C#)** | Меню: выбор проекта и задачи, старт/пауза/завершение, список «Мои задачи», добавление подзадачи; `taskId` уходит вместе с событием в очереди синхронизации |
+| **Mobile (Flutter, Android)** | Выбор проекта → задачи, те же кнопки, нижняя панель подзадач с формой добавления, название задачи в истории; SQLite-миграция БД до версии 3 (колонка `TaskId`) |
+
+Локальное событие хранит `TaskId`, поэтому офлайн-запись уходит на сервер вместе
+с задачей и после синхронизации получает в истории название задачи (`taskTitle`).
+Подзадачи хранятся только на сервере: без связи добавление отклоняется с
+понятным сообщением.
 
 ---
 
@@ -63,11 +107,14 @@ docker compose up --build
 При первом запуске автоматически:
 - Применяются миграции EF Core
 - Создаются seed-пользователи (пароли — только для локальной разработки):
+  - **Директор:** `director@worktime.local` / `Director@123`
   - **Админ:** `admin@worktime.local` / `Admin@123`
-  - **Сотрудник:** `employee@worktime.local` / `Employee@123`
   - **Руководитель:** `manager@worktime.local` / `Manager@123`
+  - **Сотрудник (ответственный):** `employee@worktime.local` / `Employee@123`
+  - **Рабочий:** `worker@worktime.local` / `Worker@123`
 
-  А также справочные проекты и устройства для сотрудников.
+  А также справочные проекты, их участники с проектными ролями, задачи,
+  подзадачи и устройства для сотрудников.
 
 Остановить всё:
 ```bash
@@ -133,6 +180,8 @@ dotnet run
 
 ### 3. Веб-клиент (React PWA)
 
+Требуется Node.js 20+ с npm (`winget install OpenJS.NodeJS.LTS`).
+
 ```bash
 cd WorkTime.WebReact
 npm install
@@ -141,6 +190,15 @@ npm run build    # сборка в dist/
 ```
 
 Сервер автоматически раздаёт собранную PWA из `WorkTime.WebReact/dist/` (при наличии папки).
+
+> Если `nodejs.org` и `registry.npmjs.org` недоступны в вашей сети, укажите рабочее зеркало:
+> ```bash
+> npm install --registry=https://mirrors.tencent.com/npm/
+> ```
+> Бинарник Node.js для такой сети можно взять на `https://cdn.npmmirror.com/binaries/node/`.
+
+> **Важно.** После правок в `src/` папку `dist/` нужно пересобирать: сервер отдаёт именно её,
+> поэтому без `npm run build` в браузере останется старый интерфейс.
 
 ### 4. Консольный клиент
 
@@ -319,19 +377,32 @@ cd /home/user/WorkTime-Desktop
 ### Проекты
 | Метод | Путь | Описание |
 |-------|------|----------|
-| GET | `/api/projects` | Список **доступных** проектов (Employee — только где он участник; Manager — свои и общие; Admin — все) |
-| POST | `/api/projects` | Создание (Admin) |
-| PUT | `/api/projects/{id}` | Обновление (Admin) |
-| DELETE | `/api/projects/{id}` | Удаление (Admin) |
-| GET | `/api/projects/{id}/members` | Участники проекта (Admin / Manager проекта) |
-| POST | `/api/projects/{id}/members` | Добавить участника (Admin) |
-| DELETE | `/api/projects/{id}/members/{userId}` | Удалить участника (Admin) |
+| GET | `/api/projects` | Список **доступных** проектов с `myRole`/`taskCount` (Employee — только где он участник; Manager — свои и общие; Admin/Director — все) |
+| POST | `/api/projects` | Создание (Manager+) |
+| PUT | `/api/projects/{id}` | Обновление (Manager проекта / Admin / Director) |
+| DELETE | `/api/projects/{id}` | Удаление (Admin / Director) |
+| GET | `/api/projects/{id}/members` | Участники проекта с проектными ролями (Admin / Manager проекта) |
+| POST | `/api/projects/{id}/members` | Добавить участника с ролью `Member`/`Responsible` (Admin / Manager проекта) |
+| PUT | `/api/projects/{id}/members/{userId}` | Изменить проектную роль участника (Admin / Manager проекта) |
+| DELETE | `/api/projects/{id}/members/{userId}` | Удалить участника (Admin / Manager проекта) |
 
-Привязка пользователь↔проект **жёсткая** и регулируется только Admin через
-таблицу `ProjectMembers`. При авторизации в списке проектов (Web, Mobile, Desktop)
-пользователь видит только те проекты, где он состоит, либо проекты без участников
-(общие). Сервер также проверяет привязку при создании записи: Employee не может
+Привязка пользователь↔проект **жёсткая**: пользователь видит только проекты, где он
+состоит участником. Сервер проверяет привязку при создании записи: Employee не может
 поставить запись в чужой проект (400).
+
+### Задачи и подзадачи
+| Метод | Путь | Описание |
+|-------|------|----------|
+| GET | `/api/tasks/my` | Задачи, доступные текущему пользователю (с `trackedMinutes`/`subtaskMinutes`) |
+| GET | `/api/tasks/project/{projectId}` | Задачи проекта (участник проекта и выше) |
+| GET | `/api/tasks/{id}` | Задача по ID |
+| POST | `/api/tasks` | Создать задачу (Manager / Director / Responsible проекта), срок задаётся `durationDays` |
+| PUT | `/api/tasks/{id}` | Обновить задачу/статус/исполнителя (Manager / Director / Responsible) |
+| DELETE | `/api/tasks/{id}` | Удалить задачу (Manager / Director / Responsible) |
+| GET | `/api/tasks/{id}/subtasks` | Подзадачи задачи |
+| POST | `/api/tasks/{id}/subtasks` | Добавить подзадачу (исполнитель / участник с правом трекинга) |
+| PUT | `/api/tasks/{id}/subtasks/{subtaskId}` | Обновить подзадачу (автор / Manager / Director) |
+| DELETE | `/api/tasks/{id}/subtasks/{subtaskId}` | Удалить подзадачу (автор / Manager / Director) |
 
 ### Права на редактирование записей (FR7)
 Проверка идёт через `PeriodEditGuard` на сервере, UI только скрывает недоступные кнопки:
@@ -341,6 +412,7 @@ cd /home/user/WorkTime-Desktop
 | Employee | ❌ всегда (окно = 0 дней) |
 | Manager | ✅ только записи за последние 7 дней |
 | Admin | ✅ любой период |
+| Director | ✅ любой период |
 
 ### Временные записи
 | Метод | Путь | Описание |
@@ -356,7 +428,8 @@ cd /home/user/WorkTime-Desktop
 | GET | `/api/reports/summary` | Сводка по пользователю |
 | GET | `/api/reports/team` | Сводка по команде (Manager+) |
 | GET | `/api/reports/team/by-project` | Сводка по команде с группировкой по проектам (Manager+) |
-| GET | `/api/reports/export/pdf` | Экспорт PDF — **только Admin**, свои записи |
+| GET | `/api/reports/tasks` | Учёт времени **по задачам и исполнителям** (Manager / Admin / Director / ответственные в проектах; рабочим 403) |
+| GET | `/api/reports/export/pdf` | Экспорт PDF — **только Admin/Director**, свои записи |
 | GET | `/api/reports/export/xlsx` | Экспорт XLSX (Employee — своих; Manager+ — любых) |
 | POST | `/api/reports/export/pdf` | Сводный PDF по фильтрам (только Admin): `{ from, to, userIds?, projectIds? }` |
 
@@ -392,22 +465,33 @@ cd /home/user/WorkTime-Desktop
 | FR2 | Фиксация окончания рабочего дня | ✅ | `WorkEventType.DayEnd` |
 | FR3 | Фиксация начала перерыва | ✅ | `WorkEventType.BreakStart` |
 | FR4 | Фиксация окончания перерыва | ✅ | `WorkEventType.BreakEnd` |
-| FR5 | Выбор проекта/задачи | ✅ | `ProjectId` в `WorkEvent`, выбор проекта в Dashboard/Desktop |
+| FR5 | Выбор проекта/задачи | ✅ | `ProjectId` + `TaskId` в `WorkEvent`; Dashboard: выбор доступного проекта → задачи, кнопки «Начать/Пауза/Продолжить/Завершить» |
 | FR6 | История своих записей | ✅ | `GET /api/workevents`, `GET /api/timeentries`; таблица в Dashboard |
 | FR7 | Ручная корректировка с ограничением по прошлым периодам | ✅ | `PeriodEditGuard`: окно `TimeEditing:EmployeeEditWindowDays` (7 дн.) для Employee/Manager, Admin без ограничений |
 | FR8 | Автоподсчёт продолжительности и остатка дня | ✅ | `ReportSummary.RemainingMinutes` («до 8 часов»), таймер в Dashboard |
 | FR9 | Локальная БД с полной офлайн-работой | ✅ | SQLite (Console/Desktop), IndexedDB (PWA), outbox-очередь |
 | FR10 | **Фоновая** синхронизация при восстановлении связи | ✅ | Три клиента реагируют на возврат сети без действий пользователя: **PWA** — `src/offlineSync.js` (слушатель `online`, сообщение `SYNC_OUTBOX` от service worker с Background Sync-тегом `sync-outbox`, `visibilitychange`); **Desktop** — `NetworkChange.NetworkAvailabilityChanged` + таймер 20 с; **Mobile** — `connectivity_plus` + таймер 30 с (`ConnectivityWatcher`). Параллельные проходы дедуплицируются (`syncInFlight`, `_syncing`, `_inFlight`). Очередь `SyncQueue`/outbox и идемпотентность сохранены |
 | FR11 | Авторизация и аутентификация (JWT) | ✅ | `AuthController`, BCrypt, claims в JWT |
-| FR12 | Ролевая модель Employee/Manager/Admin | ✅ | Проверки роли в контроллерах, `RoleBadge` в UI |
+| FR12 | Ролевая модель Employee/Manager/Admin/Director | ✅ | `Models/Roles.cs`, проверки ролей в контроллерах и политики в `Program.cs`, `RoleBadge` в UI |
 | FR13 | Просмотр записей команды руководителем | ✅ | `ManagerView.jsx`, `GET /api/users` доступен Manager |
 | FR14 | Сводные отчёты (сотрудники/проекты/периоды) | ✅ | `GET /api/reports/team/by-project` |
 | FR15 | Экспорт в PDF и XLSX | ✅ | QuestPDF + ClosedXML, эндпоинты `reports/export/*` |
 | FR16 | CRUD пользователей администратором | ✅ | `UsersController` + `AdminView` (создание, редактирование ФИО/роли/блокировки, удаление) |
 | FR17 | Просмотр аудита действий | ✅ | `AuditLogsController`, вкладка «Аудит» в AdminView |
 | FR18 | Веб-интерфейс (React) | ✅ | `WorkTime.WebReact` (React 18 + Vite, PWA) |
-| FR19 | **Мобильные приложения (Android/iOS)** | ✅ Android / ⚠️ iOS | `WorkTime.Mobile` (Flutter 3.50, Dart 3.14): вход по JWT, локальная SQLite, офлайн-очередь, push/pull-синхронизация, отметки дня, корректировка и удаление записей. APK собирается (`flutter build apk`), `flutter analyze` без замечаний, 25 тестов. iOS на Windows собрать нельзя (нужен macOS + Xcode) — оставлено как направление развития |
+| FR19 | **Мобильные приложения (Android/iOS)** | ✅ Android / ⚠️ iOS | `WorkTime.Mobile` (Flutter 3.50, Dart 3.14): вход по JWT, локальная SQLite, офлайн-очередь, push/pull-синхронизация, отметки дня, корректировка и удаление записей. APK собирается (`flutter build apk`), `flutter analyze` без замечаний, 27 тестов. iOS на Windows собрать нельзя (нужен macOS + Xcode) — оставлено как направление развития |
 | FR20 | Десктоп (Windows/Linux/RED OS) | ✅ | `WorkTime.Desktop` (Avalonia 11, UI на C# без XAML), мануал публикации для RED OS |
+
+### Дополнительные требования преподавателя
+
+| ID | Требование | Статус | Где реализовано |
+|----|-----------|--------|-----------------|
+| FR21 | Роль **Director** — суперпользователь со всеми правами | ✅ | `Roles.Director` (⊃ Admin ⊃ Manager), политики `RequireManager`/`RequireAdmin` включают Director, `Director` видит Dashboard + ManagerView + AdminView; `PeriodEditGuard` — без ограничений периода; тесты `TasksAndRolesTests` |
+| FR22 | Руководитель создаёт проекты и назначает **ответственных** с проектной ролью | ✅ | `POST /api/projects` (Manager+), `ProjectMember.ProjectRole = Member/Responsible`, `ProjectsController` members-эндпоинты, вкладка «Проекты» в `ManagerView` |
+| FR23 | Ответственные создают задачи проекта со сроком на N суток/месяцев и назначают исполнителей; сами тоже могут выполнять | ✅ | `POST /api/tasks` c `durationDays` (Manager / Director / Responsible), `AssigneeId`; `ProjectAccess.CanManageTasks` / `CanTrackTask` |
+| FR24 | Пользователь выбирает доступный проект → задачу, ставит на паузу и продолжает | ✅ | `GET /api/tasks/my`, `Dashboard.jsx` (проект → задача → «Начать/Пауза/Продолжить/Завершить»), автосмена статуса `ProjectTaskStatus` |
+| FR25 | Подзадачи с отметкой времени и текстовым описанием выполненного | ✅ | `TaskSubtask` (`Title`, `Description`, `MinutesSpent`, `IsCompleted`), `POST/PUT/DELETE /api/tasks/{id}/subtasks`, модалка подзадач в Dashboard |
+| FR26 | Учёт времени **по задачам**, а не по личному времени пользователя | ✅ | `WorkEvent.TaskId` + авто-подстановка `ProjectId`, `GET /api/reports/tasks` (`ComputeTrackedByTaskAndUser`), отчёт «Задачи» в `ManagerView` |
 
 ### Нефункциональные требования
 
@@ -471,10 +555,17 @@ local-first контракту, что десктопный и консольн�
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 flutter pub get
 flutter analyze          # замечаний нет
-flutter test             # 25 тестов (контракт + widget + connectivity)
+flutter test             # 27 тестов (контракт + widget + connectivity)
 flutter build apk --debug
+flutter build apk --release   # 50.1 MB, build\app\outputs\flutter-apk\app-release.apk
 # APK: build\app\outputs\flutter-apk\app-debug.apk
 ```
+
+> Если `repo.maven.apache.org` недоступен в сети, Gradle падает на загрузке Kotlin-плагина
+> (`Connection reset`). Тогда временно замените `mavenCentral()` на зеркало
+> `https://maven.aliyun.com/repository/public` в `android/settings.gradle.kts`
+> (блок `pluginManagement.repositories`) и `android/build.gradle.kts` (`allprojects.repositories`),
+> соберите APK и верните `mavenCentral()` обратно.
 
 Запуск на эмуляторе:
 
@@ -506,25 +597,27 @@ FR19 закрывается Android-клиентом; iOS остаётся на�
 ```
 WorkTimeSystem/
 ├── WorkTime.Server/              # Сервер API
-│   ├── Controllers/              # Auth, WorkEvents, Sync, Users, Projects, etc.
-│   ├── Models/                   # User, WorkEvent, Project, AuditLog, Report, etc.
+│   ├── Controllers/              # Auth, WorkEvents, Sync, Users, Projects, Tasks, Reports, etc.
+│   ├── Models/                   # User, WorkEvent, Project, ProjectTask, TaskSubtask, Roles, etc.
 │   ├── DTOs/                     # Request/Response объекты
-│   ├── Services/                 # SyncQueueProcessor, BulkUpsert, Idempotency, DbSeeder
+│   ├── Services/                 # SyncQueueProcessor, BulkUpsert, Idempotency, ProjectAccess, DbSeeder
 │   ├── Middleware/               # IdempotencyMiddleware
 │   ├── Data/                     # WorkTimeDbContext
 │   ├── Migrations/               # EF Core миграции
 │   └── Dockerfile                # Контейнер образа сервера
-├── WorkTime.Client/              # Консольный клиент (C#, SQLite)
-│   ├── Models/                   # LocalWorkEvent
-│   ├── Services/                 # SyncService
-│   └── Storage/                  # LocalEventStore
+├── WorkTime.Client/              # Консольный клиент (C#, SQLite) — общий local-first слой
+│   ├── Models/                   # LocalWorkEvent (включая TaskId)
+│   ├── Services/                 # SyncService, TaskApi (задачи и подзадачи)
+│   └── Storage/                  # LocalEventStore (миграция колонки TaskId)
 ├── WorkTime.Desktop/             # Десктопный клиент (Avalonia, UI на C# без XAML)
+│   ├── MainWindow.cs             # Проект → задача, старт/пауза/продолжить/завершить
+│   ├── SubtasksWindow.cs         # Подзадачи с временем и описанием
 │   └── Services/                 # DesktopApiClient, DesktopPaths
 ├── WorkTime.Mobile/              # Мобильный клиент (Flutter, Android)
-│   ├── lib/models/               # WorkEvent, WorkEventType, SyncStatus
-│   ├── lib/storage/              # LocalEventStore (SQLite)
-│   ├── lib/services/             # ApiClient, DeviceIdentity, SyncService, ConnectivityWatcher
-│   ├── lib/screens/              # LoginScreen, HomeScreen
+│   ├── lib/models/               # WorkEvent, WorkEventType, SyncStatus (+ taskId)
+│   ├── lib/storage/              # LocalEventStore (SQLite, версия 3 — колонка TaskId)
+│   ├── lib/services/             # ApiClient (+ задачи/подзадачи), DeviceIdentity, SyncService, ConnectivityWatcher
+│   ├── lib/screens/              # LoginScreen, HomeScreen (+ панель подзадач)
 │   └── android/                  # Gradle-проект, AndroidManifest
 ├── WorkTime.ClientSdk/           # PWA SDK (IndexedDB, синхронизация)
 ├── WorkTime.WebReact/            # React PWA
@@ -547,7 +640,7 @@ WorkTimeSystem/
 ## Тестирование
 
 ```bash
-# Тесты сервера: 25 модульных + 5 интеграционных = 30 тестов
+# Тесты сервера: 41 модульный + 5 интеграционных = 46 тестов
 dotnet test WorkTimeSystem.slnx
 
 # Только модульные (без Docker)
@@ -567,8 +660,8 @@ cd WorkTime.WebReact && npm install && npm run build
 cd WorkTime.Mobile && flutter analyze && flutter test
 ```
 
-Итого: **30** тестов на .NET-стороне (25 модульных + 5 интеграционных) и
-**25** тестов мобильного клиента (контракт JSON/SQLite + widget + connectivity) — **55**.
+Итого: **46** тестов на .NET-стороне (41 модульный + 5 интеграционных) и
+**27** тестов мобильного клиента (контракт JSON/SQLite + widget + connectivity) — **73**.
 
 CI (`.github/workflows/ci.yml`) собирает всё решение на ubuntu-latest в Release и
 прогоняет тесты против PostgreSQL-сервиса. Мобильный клиент в CI **не** собирается:

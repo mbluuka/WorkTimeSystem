@@ -8,6 +8,7 @@ using Npgsql;
 using WorkTime.Server.Data;
 using WorkTime.Server.DTOs;
 using WorkTime.Server.Models;
+using WorkTime.Server.Services;
 
 namespace WorkTime.Server.Controllers;
 
@@ -66,8 +67,7 @@ public class WorkEventsController : ControllerBase
         }
 
         // Employee can create events only for himself.
-        if (currentRole != "Admin" &&
-            currentRole != "Manager" &&
+        if (!Roles.IsManager(currentRole) &&
             workEvent.UserId != currentUserId)
         {
             return Forbid();
@@ -117,6 +117,30 @@ public class WorkEventsController : ControllerBase
             if (projectError is not null)
             {
                 return BadRequest(new { message = projectError });
+            }
+        }
+
+        // Validate task if specified
+        if (workEvent.TaskId.HasValue)
+        {
+            var taskError = await ValidateTaskAccessAsync(
+                workEvent.TaskId.Value,
+                workEvent.ProjectId,
+                workEvent.UserId,
+                currentRole);
+
+            if (taskError is not null)
+            {
+                return BadRequest(new { message = taskError });
+            }
+
+            if (!workEvent.ProjectId.HasValue)
+            {
+                workEvent.ProjectId = await _dbContext.ProjectTasks
+                    .AsNoTracking()
+                    .Where(t => t.Id == workEvent.TaskId.Value)
+                    .Select(t => (Guid?)t.ProjectId)
+                    .FirstOrDefaultAsync();
             }
         }
 
@@ -196,6 +220,16 @@ public class WorkEventsController : ControllerBase
 
         var responseDto = ToResponse(workEvent);
 
+        // Заполняем название задачи для ответа (навигация не загружена при Add).
+        if (workEvent.TaskId.HasValue)
+        {
+            workEvent.Task = await _dbContext.ProjectTasks
+                .AsNoTracking()
+                .FirstOrDefaultAsync(t => t.Id == workEvent.TaskId.Value);
+
+            responseDto.TaskTitle = workEvent.Task?.Title;
+        }
+
         CacheIdempotencyResponse(responseDto, 201);
 
         return CreatedAtAction(
@@ -258,8 +292,8 @@ public class WorkEventsController : ControllerBase
         // Привилегированным ролям имя пользователя нужно для отображения
         // истории всей команды; Employee эти данные не видят.
         IQueryable<WorkEvent> query = IsPrivilegedRole(currentRole)
-            ? _dbContext.WorkEvents.AsNoTracking().Include(x => x.User)
-            : _dbContext.WorkEvents.AsNoTracking();
+            ? _dbContext.WorkEvents.AsNoTracking().Include(x => x.User).Include(x => x.Task)
+            : _dbContext.WorkEvents.AsNoTracking().Include(x => x.Task);
 
         if (!IsPrivilegedRole(currentRole))
         {
@@ -342,9 +376,25 @@ public class WorkEventsController : ControllerBase
             }
         }
 
+        // Validate task if specified
+        if (req.TaskId.HasValue)
+        {
+            var taskError = await ValidateTaskAccessAsync(
+                req.TaskId.Value,
+                req.ProjectId,
+                workEvent.UserId,
+                currentRole);
+
+            if (taskError is not null)
+            {
+                return BadRequest(new { message = taskError });
+            }
+        }
+
         workEvent.Type = req.Type;
         workEvent.Timestamp = EnsureUtc(req.Timestamp);
         workEvent.ProjectId = req.ProjectId;
+        workEvent.TaskId = req.TaskId;
 
         await _dbContext.SaveChangesAsync();
 
@@ -578,7 +628,25 @@ public class WorkEventsController : ControllerBase
             ? new Dictionary<Guid, Project>()
             : await _dbContext.Projects
                 .AsNoTracking()
+                .Include(p => p.Members)
                 .Where(x => projectIds.Contains(x.Id))
+                .ToDictionaryAsync(x => x.Id);
+
+        // --------------------------------------------------------
+        // Load tasks (TaskId is optional, but must be accessible)
+        // --------------------------------------------------------
+
+        var taskIds = list
+            .Where(x => x.TaskId.HasValue)
+            .Select(x => x.TaskId!.Value)
+            .Distinct()
+            .ToList();
+
+        var tasks = taskIds.Count == 0
+            ? new Dictionary<Guid, ProjectTask>()
+            : await _dbContext.ProjectTasks
+                .AsNoTracking()
+                .Where(x => taskIds.Contains(x.Id))
                 .ToDictionaryAsync(x => x.Id);
 
         var results = new List<SyncResult>();
@@ -665,6 +733,52 @@ public class WorkEventsController : ControllerBase
                 });
 
                 continue;
+            }
+
+            if (ev.TaskId.HasValue)
+            {
+                if (!tasks.TryGetValue(ev.TaskId.Value, out var task))
+                {
+                    results.Add(new SyncResult
+                    {
+                        Id = ev.Id,
+                        Status = SyncResultStatus.Invalid,
+                        Message = "Task does not exist."
+                    });
+
+                    continue;
+                }
+
+                if (ev.ProjectId.HasValue && ev.ProjectId.Value != task.ProjectId)
+                {
+                    results.Add(new SyncResult
+                    {
+                        Id = ev.Id,
+                        Status = SyncResultStatus.Invalid,
+                        Message = "Task does not belong to the specified project."
+                    });
+
+                    continue;
+                }
+
+                if (!ev.ProjectId.HasValue)
+                    ev.ProjectId = task.ProjectId;
+
+                var taskProject = projects.GetValueOrDefault(task.ProjectId);
+                var userRole = users[ev.UserId].Role;
+
+                if (taskProject is null ||
+                    !ProjectAccess.CanTrackTask(task, taskProject, ev.UserId, userRole))
+                {
+                    results.Add(new SyncResult
+                    {
+                        Id = ev.Id,
+                        Status = SyncResultStatus.Invalid,
+                        Message = "User cannot track time for this task."
+                    });
+
+                    continue;
+                }
             }
 
             toUpsert.Add(ev);
@@ -903,8 +1017,7 @@ public class WorkEventsController : ControllerBase
     private static bool IsPrivilegedRole(
         string role)
     {
-        return role == "Admin" ||
-               role == "Manager";
+        return Roles.IsManager(role);
     }
 
     private static bool CanAccessUserData(
@@ -944,6 +1057,8 @@ public class WorkEventsController : ControllerBase
             ServerReceivedAt = workEvent.ServerReceivedAt,
             ServerOrder = workEvent.ServerOrder,
             ProjectId = workEvent.ProjectId,
+            TaskId = workEvent.TaskId,
+            TaskTitle = workEvent.Task?.Title,
             UserName = workEvent.User?.FullName ?? workEvent.User?.Email ?? workEvent.User?.Name
         };
     }
@@ -978,8 +1093,8 @@ public class WorkEventsController : ControllerBase
 
     /// <summary>
     /// Проверка доступа пользователя к проекту для WorkEvent.
-    /// Admin — всегда. Manager — свой проект или общий. Employee — только
-    /// явно добавленные проекты.
+    /// Admin/Director — всегда. Manager — свой проект или общий. Ответственный
+    /// проекта и Employee — только проекты, где они явно участники.
     /// </summary>
     private async Task<string?> ValidateProjectAccessAsync(
         Guid projectId,
@@ -987,8 +1102,8 @@ public class WorkEventsController : ControllerBase
         Guid currentUserId,
         string currentRole)
     {
-        // Admin может привязывать событие к любому проекту
-        if (currentRole == "Admin")
+        // Admin/Director может привязывать событие к любому проекту
+        if (Roles.IsAdmin(currentRole))
         {
             var exists = await _dbContext.Projects.AnyAsync(p => p.Id == projectId);
             return exists ? null : "Project does not exist.";
@@ -1006,14 +1121,42 @@ public class WorkEventsController : ControllerBase
         if (project.Members.Count == 0)
             return null;
 
-        // EventUserId — это кто создаёт запись. Проверяем, что этот пользователь
-        // имеет доступ к проекту.
-        var userIdInEvent = eventUserId;
-        var isManager = currentRole == "Manager" && project.ManagerId == userIdInEvent;
-        var isInMembers = project.Members.Any(m => m.UserId == userIdInEvent);
+        if (ProjectAccess.CanViewProject(project, eventUserId, currentRole))
+            return null;
 
-        if (!isManager && !isInMembers)
-            return "You do not have access to this project.";
+        return "You do not have access to this project.";
+    }
+
+    /// <summary>
+    /// Проверка, что задача существует, относится к указанному проекту и
+    /// доступна пользователю, который пишет время.
+    /// </summary>
+    private async Task<string?> ValidateTaskAccessAsync(
+        Guid taskId,
+        Guid? projectId,
+        Guid eventUserId,
+        string currentRole)
+    {
+        var task = await _dbContext.ProjectTasks
+            .AsNoTracking()
+            .FirstOrDefaultAsync(t => t.Id == taskId);
+
+        if (task is null)
+            return "Task does not exist.";
+
+        if (projectId.HasValue && projectId.Value != task.ProjectId)
+            return "Task does not belong to the specified project.";
+
+        var project = await _dbContext.Projects
+            .AsNoTracking()
+            .Include(p => p.Members)
+            .FirstOrDefaultAsync(p => p.Id == task.ProjectId);
+
+        if (project is null)
+            return "Project does not exist.";
+
+        if (!ProjectAccess.CanTrackTask(task, project, eventUserId, currentRole))
+            return "You cannot track time for this task.";
 
         return null;
     }
@@ -1023,15 +1166,6 @@ public class WorkEventsController : ControllerBase
         Guid userId,
         string role)
     {
-        if (role == "Admin")
-            return true;
-
-        if (project.ManagerId == userId)
-            return true;
-
-        if (project.Members.Count == 0)
-            return true;
-
-        return project.Members.Any(m => m.UserId == userId);
+        return ProjectAccess.CanViewProject(project, userId, role);
     }
 }

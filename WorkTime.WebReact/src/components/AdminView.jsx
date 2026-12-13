@@ -23,14 +23,20 @@ function Modal({ isOpen, onClose, title, children }) {
 const ROLES = [
   { value: 'Employee', label: 'Сотрудник' },
   { value: 'Manager', label: 'Руководитель' },
-  { value: 'Admin', label: 'Администратор' }
+  { value: 'Admin', label: 'Администратор' },
+  { value: 'Director', label: 'Директор (все права)' }
+]
+
+const PROJECT_ROLES = [
+  { value: 'Member', label: 'Рабочий' },
+  { value: 'Responsible', label: 'Ответственный' }
 ]
 
 const TYPE_LABELS = {
-  StartWork: 'Начало работы',
-  StartBreak: 'Перерыв',
-  EndBreak: 'Конец перерыва',
-  EndWork: 'Конец работы'
+  StartWork: 'Старт задачи',
+  StartBreak: 'Пауза',
+  EndBreak: 'Продолжение',
+  EndWork: 'Завершение задачи'
 }
 
 function isoDate(d) {
@@ -59,6 +65,11 @@ export default function AdminView({ user }) {
   const [membersProject, setMembersProject] = useState(null)
   const [members, setMembers] = useState([])
   const [addMemberId, setAddMemberId] = useState('')
+  const [addMemberRole, setAddMemberRole] = useState('Member')
+
+  // Задачи (обзор по проектам)
+  const [tasksProjectId, setTasksProjectId] = useState('')
+  const [projectTasks, setProjectTasks] = useState([])
 
   // Расширенный PDF-экспорт (только Admin)
   const [showPdf, setShowPdf] = useState(false)
@@ -197,6 +208,7 @@ export default function AdminView({ user }) {
   async function openMembers(p) {
     setError('')
     setAddMemberId('')
+    setAddMemberRole('Member')
     setMembersProject(p)
     try {
       setMembers(await api.getProjectMembers(p.id) || [])
@@ -207,16 +219,33 @@ export default function AdminView({ user }) {
     setMembersProject(null)
     setMembers([])
     setAddMemberId('')
+    setAddMemberRole('Member')
   }
 
   const handleAddMember = async () => {
     if (!addMemberId || !membersProject) return
     try {
-      await api.addProjectMember(membersProject.id, addMemberId)
+      await api.addProjectMember(membersProject.id, addMemberId, addMemberRole)
       setAddMemberId('')
       setMembers(await api.getProjectMembers(membersProject.id) || [])
       await loadProjects()
     } catch (err) { setError(err.message) }
+  }
+
+  const handleChangeMemberRole = async (member, projectRole) => {
+    if (!membersProject) return
+    try {
+      await api.updateProjectMember(membersProject.id, member.userId, projectRole)
+      setMembers(await api.getProjectMembers(membersProject.id) || [])
+    } catch (err) { setError(err.message) }
+  }
+
+  async function loadProjectTasks(projectId) {
+    setTasksProjectId(projectId)
+    if (!projectId) { setProjectTasks([]); return }
+    try {
+      setProjectTasks(await api.getProjectTasks(projectId) || [])
+    } catch (err) { setError(err.message); setProjectTasks([]) }
   }
 
   const handleRemoveMember = async (userId) => {
@@ -263,6 +292,7 @@ export default function AdminView({ user }) {
       <div className="tabs">
         <button className={`tab ${tab === 'users' ? 'active' : ''}`} onClick={() => setTab('users')}>Пользователи</button>
         <button className={`tab ${tab === 'projects' ? 'active' : ''}`} onClick={() => setTab('projects')}>Проекты</button>
+        <button className={`tab ${tab === 'tasks' ? 'active' : ''}`} onClick={() => setTab('tasks')}>Задачи</button>
         <button className={`tab ${tab === 'history' ? 'active' : ''}`} onClick={() => setTab('history')}>Записи</button>
         <button className={`tab ${tab === 'audit' ? 'active' : ''}`} onClick={() => setTab('audit')}>Аудит</button>
       </div>
@@ -292,9 +322,7 @@ export default function AdminView({ user }) {
               value={newUser.role}
               onChange={e => setNewUser({ ...newUser, role: e.target.value })}
             >
-              <option value="Employee">Сотрудник</option>
-              <option value="Manager">Руководитель</option>
-              <option value="Admin">Администратор</option>
+              {ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
             </select>
             <button type="submit" className="btn btn-primary">Добавить</button>
           </form>
@@ -376,6 +404,56 @@ export default function AdminView({ user }) {
           </div>
         )}
 
+      {tab === 'tasks' && (
+        <div className="card">
+          <h2>Задачи проектов</h2>
+          <div className="inline-form" style={{ marginBottom: 12 }}>
+            <label>
+              Проект:
+              <select value={tasksProjectId} onChange={e => loadProjectTasks(e.target.value)}>
+                <option value="">Выберите проект</option>
+                {projects.map(p => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Задача</th>
+                <th>Исполнитель</th>
+                <th>Срок</th>
+                <th>Статус</th>
+                <th>Время</th>
+                <th>Подзадачи</th>
+              </tr>
+            </thead>
+            <tbody>
+              {projectTasks.length === 0 && (
+                <tr><td colSpan="6" className="empty">Задач нет или проект не выбран</td></tr>
+              )}
+              {projectTasks.map(t => (
+                <tr key={t.id}>
+                  <td>
+                    <b>{t.title}</b>
+                    {t.description && <div className="project-desc">{t.description}</div>}
+                  </td>
+                  <td>{t.assigneeName || 'Общий пул'}</td>
+                  <td>
+                    {new Date(t.startDate).toLocaleDateString('ru-RU')} — {new Date(t.dueDate).toLocaleDateString('ru-RU')}
+                  </td>
+                  <td><span className="type-badge">{t.status}</span></td>
+                  <td>{Math.round((t.trackedMinutes || 0) / 60 * 10) / 10} ч</td>
+                  <td>{t.subtaskCount}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       {tab === 'audit' && (
         <div className="card">
           <h2>Журнал аудита</h2>
@@ -438,18 +516,20 @@ export default function AdminView({ user }) {
               <tr>
                 <th>Дата и время</th>
                 <th>Пользователь</th>
-                <th>Тип</th>
+                <th>Событие</th>
                 <th>Проект</th>
+                <th>Задача</th>
               </tr>
             </thead>
             <tbody>
-              {historyEvents.length === 0 && <tr><td colSpan="4" className="empty">Нет записей</td></tr>}
+              {historyEvents.length === 0 && <tr><td colSpan="5" className="empty">Нет записей</td></tr>}
               {historyEvents.map(ev => (
                 <tr key={ev.id}>
                   <td>{new Date(ev.timestamp).toLocaleString('ru-RU')}</td>
                   <td>{ev.userName || '—'}</td>
                   <td><span className="type-badge">{TYPE_LABELS[ev.type] || ev.type}</span></td>
                   <td>{projects.find(p => p.id === ev.projectId)?.name || '—'}</td>
+                  <td>{ev.taskTitle || '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -551,20 +631,31 @@ export default function AdminView({ user }) {
                 <option value="">Выберите пользователя</option>
                 {users.map(u => <option key={u.id} value={u.id}>{u.fullName || u.email}</option>)}
               </select>
+              <select value={addMemberRole} onChange={e => setAddMemberRole(e.target.value)}>
+                {PROJECT_ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+              </select>
               <button className="btn btn-small btn-primary" onClick={handleAddMember} disabled={!addMemberId}>Добавить</button>
             </div>
 
             <table className="table">
               <thead>
-                <tr><th>ФИО</th><th>Email</th><th>Роль</th><th></th></tr>
+                <tr><th>ФИО</th><th>Email</th><th>Роль в системе</th><th>Роль в проекте</th><th></th></tr>
               </thead>
               <tbody>
-                {members.length === 0 && <tr><td colSpan="4" className="empty">Нет участников</td></tr>}
+                {members.length === 0 && <tr><td colSpan="5" className="empty">Нет участников</td></tr>}
                 {members.map(m => (
                   <tr key={m.userId}>
                     <td>{m.fullName || '—'}</td>
                     <td>{m.email}</td>
                     <td>{m.role}</td>
+                    <td>
+                      <select
+                        value={m.projectRole || 'Member'}
+                        onChange={e => handleChangeMemberRole(m, e.target.value)}
+                      >
+                        {PROJECT_ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+                      </select>
+                    </td>
                     <td><button className="btn btn-small btn-danger" onClick={() => handleRemoveMember(m.userId)}>✕</button></td>
                   </tr>
                 ))}

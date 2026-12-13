@@ -89,3 +89,36 @@ public class TeamReportByProjectResponse
     public List<ProjectSummary> Projects { get; set; } = new();
     public long TotalTeamMinutes { get; set; }
 }
+
+/// <summary>Отчёт по задачам: сколько времени ушло на каждую задачу.</summary>
+public class TaskReportResponse
+{
+    public DateTime From { get; set; }
+    public DateTime To { get; set; }
+    public List<TaskSummary> Tasks { get; set; } = new();
+    public long TotalTrackedMinutes { get; set; }
+    public long TotalSubtaskMinutes { get; set; }
+}
+
+public class TaskSummary
+{
+    public Guid TaskId { get; set; }
+    public Guid ProjectId { get; set; }
+    public string? ProjectName { get; set; }
+    public string Title { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public string? AssigneeName { get; set; }
+    public DateTime StartDate { get; set; }
+    public DateTime DueDate { get; set; }
+
+    /// <summary>Время по таймеру за выбранный период, минуты.</summary>
+    public long TrackedMinutes { get; set; }
+
+    /// <summary>Время, внесённое вручную через подзадачи за период, минуты.</summary>
+    public long SubtaskMinutes { get; set; }
+
+    public int SubtaskCount { get; set; }
+
+    public List<EmployeeSummary> Employees { get; set; } = new();
+}
+

@@ -39,7 +39,7 @@ export async function nextDeviceSeq(){
   });
 }
 
-export async function createEvent({ userId, deviceId, type, timestamp = new Date(), projectId = null }){
+export async function createEvent({ userId, deviceId, type, timestamp = new Date(), projectId = null, taskId = null }){
   const seq = await nextDeviceSeq();
   const ev = {
     Id: crypto.randomUUID(),
@@ -51,8 +51,9 @@ export async function createEvent({ userId, deviceId, type, timestamp = new Date
     DeviceSeq: seq
   };
 
-  // Проект опционален (FR5); null означает "без проекта" и не сериализуется в FK.
+  // Проект и задача опциональны (FR5); null означает "без проекта" и не сериализуется в FK.
   if (projectId) ev.ProjectId = projectId;
+  if (taskId) ev.TaskId = taskId;
 
   const db = await openDb();
   return new Promise((resolve, reject) => {

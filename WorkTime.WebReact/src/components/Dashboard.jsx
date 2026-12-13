@@ -35,11 +35,12 @@ function formatTimeRu(date) {
   })
 }
 
+// Подписи событий теперь описывают работу над задачей, а не рабочий день.
 const TYPE_LABELS = {
-  StartWork: 'Начало работы',
-  StartBreak: 'Перерыв',
-  EndBreak: 'Конец перерыва',
-  EndWork: 'Конец работы'
+  StartWork: 'Старт задачи',
+  StartBreak: 'Пауза',
+  EndBreak: 'Продолжение',
+  EndWork: 'Завершение задачи'
 }
 
 const TYPE_ICONS = {
@@ -50,10 +51,10 @@ const TYPE_ICONS = {
 }
 
 const STATUS_CONFIG = {
-  idle:   { text: 'День не начат',     color: '#adb5bd', bg: '#f8f9fa' },
-  working:{ text: 'Работаю',           color: '#28a745', bg: '#d4edda' },
-  break:  { text: 'Перерыв',           color: '#e0a800', bg: '#fff3cd' },
-  done:   { text: 'День завершён',     color: '#0d6efd', bg: '#d1ecf1' }
+  idle:   { text: 'Задача не выбрана', color: '#adb5bd', bg: '#f8f9fa' },
+  working:{ text: 'Работаю над задачей', color: '#28a745', bg: '#d4edda' },
+  break:  { text: 'Задача на паузе',     color: '#e0a800', bg: '#fff3cd' },
+  done:   { text: 'Задача завершена',    color: '#0d6efd', bg: '#d1ecf1' }
 }
 
 function getStatusKey(allEvents) {
@@ -69,23 +70,32 @@ function getStatusKey(allEvents) {
   }
 }
 
-// Актуальный StartWork: последний, после которого не было EndWork.
+// Последний старт работы, после которого не было завершения.
 function getLastStartWorkEvent(allEvents) {
   if (!allEvents?.length) return null
   const sorted = [...allEvents].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
   for (const ev of sorted) {
-    if (ev.type === 'StartWork') {
-      const afterEndWork = sorted.find(e =>
-        e.type === 'EndWork' && new Date(e.timestamp) > new Date(ev.timestamp)
+    if (ev.type === 'StartWork' || ev.type === 'EndBreak') {
+      const afterEnd = sorted.find(e =>
+        (e.type === 'EndWork' || e.type === 'StartBreak') &&
+        new Date(e.timestamp) > new Date(ev.timestamp)
       )
-      if (!afterEndWork) return ev
+      if (!afterEnd) return ev
     }
   }
   return null
 }
 
-// Границы выбранного периода: используются и для фильтра таблицы,
-// и для экспорта, чтобы PDF/XLSX совпадали с тем, что видит пользователь.
+// Задача, над которой идёт работа: последнее событие с taskId.
+function getActiveTaskId(allEvents) {
+  if (!allEvents?.length) return null
+  const sorted = [...allEvents].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    if (sorted[i].taskId) return sorted[i].taskId
+  }
+  return null
+}
+
 function getPeriodRange(period) {
   const to = new Date()
   const from = new Date(to)
@@ -124,17 +134,21 @@ export default function Dashboard({ onLogout }) {
   const [events, setEvents] = useState([])
   const [summary, setSummary] = useState(null)
   const [projects, setProjects] = useState([])
+  const [tasks, setTasks] = useState([])
   const [loading, setLoading] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const [period, setPeriod] = useState('week')
-  const [showProjectPicker, setShowProjectPicker] = useState(false)
-  const [selectedProjectId, setSelectedProjectId] = useState(null)
+  const [selectedProjectId, setSelectedProjectId] = useState('')
+  const [selectedTaskId, setSelectedTaskId] = useState('')
   const [editEvent, setEditEvent] = useState(null)
   const [deleteConfirm, setDeleteConfirm] = useState(null)
   const [error, setError] = useState('')
   const [syncMessage, setSyncMessage] = useState('')
   const [clearOutboxConfirm, setClearOutboxConfirm] = useState(false)
+  const [subtaskTask, setSubtaskTask] = useState(null)
+  const [subtasks, setSubtasks] = useState([])
+  const [subtaskForm, setSubtaskForm] = useState({ title: '', description: '', minutesSpent: 30 })
   const [deviceId, setDeviceId] = useState(() => localStorage.getItem('deviceId') || '')
   const elapsedRef = useRef(null)
 
@@ -148,29 +162,23 @@ export default function Dashboard({ onLogout }) {
     }
     ensureDeviceRegistered(deviceId || localStorage.getItem('deviceId'))
     loadProjects()
+    loadTasks()
     loadOutbox()
     loadEvents()
     loadSummary()
-    // Очередь могла остаться с прошлой сессии (закрыли приложение офлайн).
-    // Если сеть уже есть, отправляем её сразу при открытии Dashboard.
     runSync('mount')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // ---------- Фоновая синхронизация (FR10) ----------
-  // Очередь может уйти на сервер без участия пользователя: по событию
-  // online, по Background Sync или при возврате на вкладку. Когда это
-  // произошло, подтягиваем свежие данные, чтобы статус и история совпали
-  // с сервером.
   useEffect(() => {
     const onSynced = () => {
       loadOutbox()
       loadEvents()
       loadSummary()
+      loadTasks()
     }
 
     const onSyncFailed = () => {
-      // Офлайн — штатное состояние: данные остаются в IndexedDB.
       loadOutbox()
     }
 
@@ -185,12 +193,7 @@ export default function Dashboard({ onLogout }) {
   }, [])
 
   // ---------- Производные данные ----------
-  // Статус вычисляется из данных, а не хранится в state: любое изменение
-  // outbox или серверных событий мгновенно перекрашивает интерфейс,
-  // без гонок между setOutbox/setEvents и ручным setStatus.
 
-  // Источники имеют разный регистр полей: IndexedDB хранит PascalCase
-  // (Id/Type/Timestamp), серверный DTO приходит в camelCase.
   const allEvents = useMemo(() => {
     const merged = new Map()
 
@@ -200,13 +203,12 @@ export default function Dashboard({ onLogout }) {
         type: o.Type,
         timestamp: o.Timestamp,
         projectId: o.ProjectId ?? null,
+        taskId: o.TaskId ?? null,
         serverOrder: null,
         pending: true
       })
     }
 
-    // Серверная копия важнее локальной: событие уже прошло валидацию
-    // и попало в outbox-очередь раньше, чем синхронизировалось.
     for (const e of events) {
       merged.set(e.id, { ...e, pending: false })
     }
@@ -216,6 +218,22 @@ export default function Dashboard({ onLogout }) {
 
   const statusKey = useMemo(() => getStatusKey(allEvents), [allEvents])
   const statusConfig = STATUS_CONFIG[statusKey]
+  const activeTaskId = useMemo(() => getActiveTaskId(allEvents), [allEvents])
+
+  const projectTasks = useMemo(() => {
+    if (!selectedProjectId) return tasks
+    return tasks.filter(t => t.projectId === selectedProjectId)
+  }, [tasks, selectedProjectId])
+
+  const selectedTask = useMemo(
+    () => tasks.find(t => t.id === selectedTaskId) || null,
+    [tasks, selectedTaskId]
+  )
+
+  const activeTask = useMemo(
+    () => tasks.find(t => t.id === activeTaskId) || null,
+    [tasks, activeTaskId]
+  )
 
   const filteredEvents = useMemo(() => {
     const { from } = getPeriodRange(period)
@@ -258,7 +276,14 @@ export default function Dashboard({ onLogout }) {
   // ---------- Загрузка ----------
 
   async function loadProjects() {
-    try { setProjects(await api.getProjects() || []) } catch (e) { setError('Не удалось загрузить проекты') }
+    try { setProjects(await api.getProjects() || []) } catch { setError('Не удалось загрузить проекты') }
+  }
+
+  async function loadTasks() {
+    try {
+      const data = await api.getMyTasks()
+      setTasks(data || [])
+    } catch { /* задачи могут быть недоступны офлайн */ }
   }
 
   async function loadOutbox() {
@@ -279,13 +304,23 @@ export default function Dashboard({ onLogout }) {
       from.setDate(from.getDate() - 7)
       const s = await api.getSummary(user.id, from.toISOString(), now.toISOString())
       setSummary(s)
-    } catch (e) { setError('Ошибка загрузки отчёта: ' + e.message) }
+    } catch { /* ignore */ }
   }
 
-  // ---------- Действия ----------
+  // ---------- Действия по задаче ----------
 
   const handleAction = useCallback(async (type) => {
     if (!user?.id || !deviceId) { setError('Не хватает данных пользователя'); return }
+
+    const taskForAction = type === 'StartWork'
+      ? selectedTask
+      : (activeTask || selectedTask)
+
+    if (!taskForAction) {
+      setError('Сначала выберите задачу проекта')
+      return
+    }
+
     setLoading(true)
     setError('')
     try {
@@ -293,16 +328,13 @@ export default function Dashboard({ onLogout }) {
         userId: user.id,
         deviceId,
         type,
-        projectId: selectedProjectId || null
+        projectId: taskForAction.projectId || null,
+        taskId: taskForAction.id
       }
-      const ev = await createEvent(payload)
+      await createEvent(payload)
 
-      // МГНОВЕННО обновляем outbox (setOutbox — синхронный setState)
       await loadOutbox()
 
-      // Синхронизация с сервером в фоне (FR10): runSync сам решает, есть ли
-      // сеть и сессия, и не бросает исключение при офлайне — запись просто
-      // останется в очереди до появления связи.
       const synced = await runSync('action')
       if (synced) {
         await loadOutbox()
@@ -310,15 +342,18 @@ export default function Dashboard({ onLogout }) {
         await loadSummary()
       }
 
-      // Просим браузер разбудить нас, когда сеть появится, — на случай,
-      // если вкладку закроют до восстановления связи.
-      requestBackgroundSync()
+      // Синхронизируем статус задачи с действием (не блокируем UI при ошибке).
+      const nextStatus = type === 'StartWork' || type === 'EndBreak'
+        ? 'InProgress'
+        : type === 'StartBreak' ? 'Paused' : 'Done'
+      api.updateTask(taskForAction.id, { status: nextStatus })
+        .then(() => loadTasks())
+        .catch(() => {})
 
-      setSelectedProjectId(null)
-      setShowProjectPicker(false)
+      requestBackgroundSync()
     } catch (e) { setError('Ошибка: ' + e.message) }
     finally { setLoading(false) }
-  }, [user, deviceId, selectedProjectId])
+  }, [user, deviceId, selectedTask, activeTask])
 
   async function handleSync() {
     setLoading(true)
@@ -337,6 +372,7 @@ export default function Dashboard({ onLogout }) {
       await loadOutbox()
       await loadEvents()
       await loadSummary()
+      await loadTasks()
       setSyncMessage('✓ Синхронизировано')
     } catch (e) {
       setError('Ошибка синхронизации: ' + e.message)
@@ -347,8 +383,6 @@ export default function Dashboard({ onLogout }) {
       setTimeout(() => setSyncMessage(''), 5000)
     }
   }
-
-  // ---------- Очистка очереди ----------
 
   async function handleClearOutbox() {
     setLoading(true)
@@ -372,11 +406,22 @@ export default function Dashboard({ onLogout }) {
     try {
       const outboxItem = outbox.find(o => o.Id === ev.id)
       if (outboxItem) {
-        const updated = { ...outboxItem, Type: ev.type, Timestamp: ev.timestamp, ProjectId: ev.projectId || null }
+        const updated = {
+          ...outboxItem,
+          Type: ev.type,
+          Timestamp: ev.timestamp,
+          ProjectId: ev.projectId || null,
+          TaskId: ev.taskId || null
+        }
         await updateOutboxEvent(updated)
         await loadOutbox()
       } else {
-        await api.updateEvent(ev.id, { type: ev.type, timestamp: ev.timestamp, projectId: ev.projectId || null })
+        await api.updateEvent(ev.id, {
+          type: ev.type,
+          timestamp: ev.timestamp,
+          projectId: ev.projectId || null,
+          taskId: ev.taskId || null
+        })
         await loadEvents()
         await loadSummary()
       }
@@ -403,21 +448,65 @@ export default function Dashboard({ onLogout }) {
     finally { setLoading(false) }
   }
 
-  // ---------- Проект ----------
+  // ---------- Подзадачи ----------
+
+  async function openSubtasks(task) {
+    setError('')
+    setSubtaskTask(task)
+    setSubtaskForm({ title: '', description: '', minutesSpent: 30 })
+    try {
+      setSubtasks(await api.getSubtasks(task.id) || [])
+    } catch (e) { setError('Не удалось загрузить подзадачи: ' + e.message); setSubtasks([]) }
+  }
+
+  async function handleAddSubtask(e) {
+    e.preventDefault()
+    if (!subtaskTask) return
+    setLoading(true)
+    setError('')
+    try {
+      await api.addSubtask(subtaskTask.id, {
+        title: subtaskForm.title,
+        description: subtaskForm.description,
+        minutesSpent: Number(subtaskForm.minutesSpent) || 0,
+        isCompleted: true
+      })
+      setSubtaskForm({ title: '', description: '', minutesSpent: 30 })
+      setSubtasks(await api.getSubtasks(subtaskTask.id) || [])
+      await loadTasks()
+    } catch (err) { setError('Ошибка добавления подзадачи: ' + err.message) }
+    finally { setLoading(false) }
+  }
+
+  async function handleDeleteSubtask(subtaskId) {
+    if (!subtaskTask) return
+    try {
+      await api.deleteSubtask(subtaskTask.id, subtaskId)
+      setSubtasks(await api.getSubtasks(subtaskTask.id) || [])
+      await loadTasks()
+    } catch (err) { setError('Ошибка удаления подзадачи: ' + err.message) }
+  }
+
+  // ---------- Справочники ----------
 
   function getProjectName(id) {
     if (!id) return null
     return projects.find(p => p.id === id)?.name || null
   }
 
+  function getTaskTitle(id) {
+    if (!id) return null
+    return tasks.find(t => t.id === id)?.title || null
+  }
+
   // ---------- Рендер ----------
 
   const syncCount = outbox.length
   const progressPct = Math.min(100, Math.round((summary?.totalWorkMinutes || 0) / 480 * 100))
+  const canStart = !!selectedTask && (statusKey === 'idle' || statusKey === 'done')
 
   return (
     <div className="dashboard">
-      {/* ===== Верхняя панель ===== */}
       <header className="topbar">
         <div className="topbar-left">
           <h1>⏱ WorkTime</h1>
@@ -430,12 +519,79 @@ export default function Dashboard({ onLogout }) {
       </header>
 
       <div className="container">
-        {/* ===== Ошибка ===== */}
         {error && (
           <div className="error-box" onClick={() => setError('')}>
             ⚠ {error}
           </div>
         )}
+
+        {/* ===== Выбор проекта и задачи ===== */}
+        <div className="card task-picker">
+          <div className="card-header">
+            <h2>Проект и задача</h2>
+          </div>
+          <div className="inline-form">
+            <label>
+              Проект:
+              <select
+                value={selectedProjectId}
+                onChange={e => { setSelectedProjectId(e.target.value); setSelectedTaskId('') }}
+              >
+                <option value="">Все доступные проекты</option>
+                {projects.map(p => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Задача:
+              <select
+                value={selectedTaskId}
+                onChange={e => setSelectedTaskId(e.target.value)}
+                disabled={statusKey === 'working' || statusKey === 'break'}
+              >
+                <option value="">Выберите задачу</option>
+                {projectTasks
+                  .filter(t => t.status !== 'Done' && t.status !== 'Cancelled')
+                  .map(t => (
+                    <option key={t.id} value={t.id}>
+                      {t.projectName ? `${t.projectName}: ` : ''}{t.title}
+                      {t.assigneeName ? ` (${t.assigneeName})` : ''}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {selectedTask && (
+              <button className="btn btn-small btn-outline" onClick={() => openSubtasks(selectedTask)}>
+                📝 Подзадачи
+              </button>
+            )}
+          </div>
+
+          {projectTasks.length === 0 && (
+            <p className="empty">
+              Нет доступных задач. Задачи создаёт руководитель проекта или ответственный.
+            </p>
+          )}
+
+          {activeTask && (
+            <div className="active-task">
+              <div>
+                <b>Текущая задача:</b> {activeTask.title}
+                <span className="project-desc"> · {activeTask.projectName}</span>
+              </div>
+              <div>
+                <b>Найдено по задаче:</b> {formatDurationShort(activeTask.trackedMinutes || 0)}
+                {activeTask.subtaskMinutes > 0 && (
+                  <span className="project-desc"> · подзадачи: {formatDurationShort(activeTask.subtaskMinutes)}</span>
+                )}
+              </div>
+              {activeTask.dueDate && (
+                <div className="project-desc">Срок: {formatDateRu(activeTask.dueDate)}</div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* ===== Карточка статуса ===== */}
         <div className="status-card">
@@ -449,7 +605,6 @@ export default function Dashboard({ onLogout }) {
             )}
           </div>
 
-          {/* Прогресс-бар */}
           {summary && (
             <div className="progress-section">
               <div className="progress-info">
@@ -471,39 +626,37 @@ export default function Dashboard({ onLogout }) {
             </div>
           )}
 
-          {/* Кнопки действий */}
           <div className="status-actions">
             <button
               className="btn btn-success btn-lg"
-              onClick={() => { setShowProjectPicker(true); setSelectedProjectId(null) }}
-              disabled={loading || statusKey === 'working' || statusKey === 'break'}
+              onClick={() => handleAction('StartWork')}
+              disabled={loading || !canStart}
             >
-              ▶ Начать день
+              ▶ Начать задачу
             </button>
             <button
               className="btn btn-warning btn-lg"
               onClick={() => handleAction('StartBreak')}
               disabled={loading || statusKey !== 'working'}
             >
-              ⏸ Перерыв
+              ⏸ Пауза
             </button>
             <button
               className="btn btn-info btn-lg"
               onClick={() => handleAction('EndBreak')}
               disabled={loading || statusKey !== 'break'}
             >
-              ▶ Вернуться
+              ▶ Продолжить
             </button>
             <button
               className="btn btn-danger btn-lg"
               onClick={() => handleAction('EndWork')}
-              disabled={loading || statusKey === 'idle' || statusKey === 'done'}
+              disabled={loading || (statusKey !== 'working' && statusKey !== 'break')}
             >
-              ■ Закончить
+              ■ Завершить задачу
             </button>
           </div>
 
-          {/* Статус синхронизации */}
           <div className="sync-row">
             <span className={`sync-dot ${syncCount > 0 ? 'pending' : 'ok'}`}></span>
             {syncing
@@ -535,7 +688,6 @@ export default function Dashboard({ onLogout }) {
           </div>
         </div>
 
-        {/* ===== Сводка ===== */}
         {summary && (
           <div className="summary-grid">
             <SummaryCard value={`${summary.totalWorkHours} ч`} label="Отработано" icon="⏱" />
@@ -548,7 +700,7 @@ export default function Dashboard({ onLogout }) {
         {/* ===== История событий ===== */}
         <div className="card events-card">
           <div className="card-header">
-            <h2>История записей</h2>
+            <h2>История работы по задачам</h2>
             <div className="period-selector">
               {['day', 'week', 'month'].map(p => (
                 <button
@@ -568,8 +720,9 @@ export default function Dashboard({ onLogout }) {
             <thead>
               <tr>
                 <th>Дата и время</th>
-                <th>Тип</th>
+                <th>Событие</th>
                 <th>Проект</th>
+                <th>Задача</th>
                 <th>Статус</th>
                 <th style={{ textAlign: 'right' }}>Действия</th>
               </tr>
@@ -586,6 +739,7 @@ export default function Dashboard({ onLogout }) {
                     </span>
                   </td>
                   <td>{getProjectName(ev.projectId) || '—'}</td>
+                  <td>{ev.taskTitle || getTaskTitle(ev.taskId) || '—'}</td>
                   <td>
                     {ev.pending
                       ? <span className="badge-danger">○ Офлайн</span>
@@ -602,7 +756,8 @@ export default function Dashboard({ onLogout }) {
                             ...ev,
                             type: ev.type,
                             timestamp: ev.timestamp,
-                            projectId: ev.projectId
+                            projectId: ev.projectId,
+                            taskId: ev.taskId
                           })}
                         >✏</button>
                         <button
@@ -619,41 +774,6 @@ export default function Dashboard({ onLogout }) {
           </table>
         </div>
       </div>
-
-      {/* ===== Выбор проекта при старте ===== */}
-      <Modal isOpen={showProjectPicker} onClose={() => setShowProjectPicker(false)} title="Выберите проект">
-        <div className="project-picker">
-          <button
-            className="btn btn-small btn-outline project-option"
-            onClick={() => setSelectedProjectId(null)}
-          >
-            Без проекта
-          </button>
-          {projects.map(p => (
-            <button
-              key={p.id}
-              className={`btn btn-small btn-outline project-option ${selectedProjectId === p.id ? 'active' : ''}`}
-              onClick={() => setSelectedProjectId(p.id)}
-            >
-              {p.name}
-              {p.description && <span className="project-desc">{p.description}</span>}
-            </button>
-          ))}
-          <div style={{ marginTop: 16, display: 'flex', gap: 8 }}>
-            <button
-              className="btn btn-primary"
-              onClick={() => {
-                handleAction('StartWork')
-                setShowProjectPicker(false)
-              }}
-              disabled={loading}
-              style={{ flex: 1 }}
-            >
-              Начать с {selectedProjectId ? getProjectName(selectedProjectId) : 'без проекта'}
-            </button>
-          </div>
-        </div>
-      </Modal>
 
       {/* ===== Редактирование события ===== */}
       <Modal isOpen={!!editEvent} onClose={() => setEditEvent(null)} title="Редактировать запись">
@@ -679,14 +799,23 @@ export default function Dashboard({ onLogout }) {
               />
             </div>
             <div className="form-group">
-              <label>Проект</label>
+              <label>Задача</label>
               <select
-                value={editEvent.projectId || ''}
-                onChange={e => setEditEvent({ ...editEvent, projectId: e.target.value || null })}
+                value={editEvent.taskId || ''}
+                onChange={e => {
+                  const task = tasks.find(t => t.id === e.target.value)
+                  setEditEvent({
+                    ...editEvent,
+                    taskId: e.target.value || null,
+                    projectId: task?.projectId || editEvent.projectId || null
+                  })
+                }}
               >
-                <option value="">Без проекта</option>
-                {projects.map(p => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
+                <option value="">Без задачи</option>
+                {tasks.map(t => (
+                  <option key={t.id} value={t.id}>
+                    {t.projectName ? `${t.projectName}: ` : ''}{t.title}
+                  </option>
                 ))}
               </select>
             </div>
@@ -729,6 +858,74 @@ export default function Dashboard({ onLogout }) {
             disabled={loading}
           >Очистить</button>
         </div>
+      </Modal>
+
+      {/* ===== Подзадачи задачи ===== */}
+      <Modal isOpen={!!subtaskTask} onClose={() => setSubtaskTask(null)} title={`Подзадачи: ${subtaskTask?.title || ''}`}>
+        {subtaskTask && (
+          <div>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Что сделано</th>
+                  <th>Минут</th>
+                  <th>Автор</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {subtasks.length === 0 && (
+                  <tr><td colSpan="4" className="empty">Пока нет записей о работе</td></tr>
+                )}
+                {subtasks.map(s => (
+                  <tr key={s.id}>
+                    <td>
+                      <b>{s.title}</b>
+                      {s.description && <div className="project-desc">{s.description}</div>}
+                    </td>
+                    <td>{s.minutesSpent}</td>
+                    <td>{s.userName || '—'}</td>
+                    <td>
+                      <button className="btn btn-small btn-danger" onClick={() => handleDeleteSubtask(s.id)}>✕</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <form className="edit-form" onSubmit={handleAddSubtask}>
+              <div className="form-group">
+                <label>Что сделано</label>
+                <input
+                  type="text" required placeholder="Например: сверстал экран входа"
+                  value={subtaskForm.title}
+                  onChange={e => setSubtaskForm({ ...subtaskForm, title: e.target.value })}
+                />
+              </div>
+              <div className="form-group">
+                <label>Описание</label>
+                <textarea
+                  rows="3" placeholder="Подробности выполненной работы"
+                  value={subtaskForm.description}
+                  onChange={e => setSubtaskForm({ ...subtaskForm, description: e.target.value })}
+                />
+              </div>
+              <div className="form-group">
+                <label>Затрачено минут</label>
+                <input
+                  type="number" min="0" step="5"
+                  value={subtaskForm.minutesSpent}
+                  onChange={e => setSubtaskForm({ ...subtaskForm, minutesSpent: e.target.value })}
+                />
+              </div>
+              <div className="modal-actions">
+                <button type="submit" className="btn btn-primary" disabled={loading}>
+                  Добавить подзадачу
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
       </Modal>
     </div>
   )

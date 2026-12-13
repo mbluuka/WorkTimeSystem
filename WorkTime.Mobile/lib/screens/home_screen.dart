@@ -12,9 +12,9 @@ import '../storage/local_event_store.dart';
 
 /// Главный экран сотрудника.
 ///
-/// Структура взята из раздела «Требования к прототипам» документа:
-/// крупные кнопки действий, текущий статус, индикатор синхронизации,
-/// простой список истории.
+/// Учёт времени ведётся по задачам проектов: пользователь выбирает доступный
+/// проект → задачу, начинает работу, ставит на паузу и завершает. По ходу
+/// работы добавляет подзадачи с отметкой времени и описанием того, что сделано.
 class HomeScreen extends StatefulWidget {
   final ApiClient api;
   final LocalEventStore store;
@@ -42,21 +42,20 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-enum _DayState {
-  idle, // день ещё не начат или уже закрыт
+enum _DayState {  idle, // задача ещё не начата или уже завершена
   working,
   onBreak;
 
   String get label => switch (this) {
-        _DayState.idle => 'День не начат',
-        _DayState.working => 'Работаю',
-        _DayState.onBreak => 'Перерыв',
+        _DayState.idle => 'Задача не начата',
+        _DayState.working => 'Работаю над задачей',
+        _DayState.onBreak => 'Задача на паузе',
       };
 
   IconData get icon => switch (this) {
-        _DayState.idle => Icons.brightness_2_outlined,
+        _DayState.idle => Icons.assignment_outlined,
         _DayState.working => Icons.work_outline,
-        _DayState.onBreak => Icons.local_cafe_outlined,
+        _DayState.onBreak => Icons.pause_circle_outline,
       };
 }
 
@@ -66,7 +65,9 @@ class _HomeScreenState extends State<HomeScreen> {
       const WorkSummary(workMinutes: 0, breakMinutes: 0, days: 0, remainingMinutes: 480);
   List<WorkEvent> _events = [];
   List<ProjectInfo> _projects = [];
+  List<TaskInfo> _tasks = [];
   String? _selectedProjectId;
+  TaskInfo? _selectedTask;
   int _pending = 0;
   bool _busy = false;
   String? _message;
@@ -139,13 +140,64 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _loadProjects() async {
     try {
       final projects = await widget.api.projects();
-      if (mounted) setState(() => _projects = projects);
+      if (!mounted) return;
+
+      setState(() {
+        _projects = projects;
+        if (projects.isNotEmpty &&
+            !projects.any((p) => p.id == _selectedProjectId)) {
+          _selectedProjectId = projects.first.id;
+        }
+      });
+
+      await _loadTasks();
     } on ApiException {
-      // Офлайн: выбор проекта просто будет недоступен, отметки работают.
+      // Офлайн: задачи недоступны, но история и очередь работают.
+    }
+  }
+
+  /// Задачи выбранного проекта. Офлайн-ошибку глотаем: список остаётся
+  /// прежним, чтобы пользователь не терял выбранную задачу.
+  Future<void> _loadTasks() async {
+    final projectId = _selectedProjectId;
+    if (projectId == null) {
+      if (mounted) setState(() => _tasks = []);
+      return;
+    }
+
+    try {
+      final tasks = await widget.api.myTasks(projectId: projectId);
+      if (!mounted) return;
+
+      setState(() {
+        _tasks = tasks;
+        // Сохраняем выбор, если задача осталась в списке.
+        final keep = _selectedTask == null
+            ? null
+            : _firstWhereOrNull(tasks, (t) => t.id == _selectedTask!.id);
+        _selectedTask = keep ??
+            _firstWhereOrNull(tasks, (t) => t.canTrack) ??
+            (tasks.isNotEmpty ? tasks.first : null);
+      });
+    } on ApiException {
+      // нет связи — оставляем то, что уже есть
     }
   }
 
   Future<void> _record(WorkEventType type) async {
+    final task = _selectedTask;
+
+    if (task == null) {
+      _show('Сначала выберите задачу: время учитывается по задаче', isError: true);
+      return;
+    }
+
+    if (!task.canTrack) {
+      _show('Эту задачу нельзя учитывать — она назначена другому сотруднику',
+          isError: true);
+      return;
+    }
+
     setState(() => _busy = true);
     try {
       final userId = widget.identity.userId();
@@ -155,13 +207,23 @@ class _HomeScreenState extends State<HomeScreen> {
         userId: userId,
         deviceId: widget.identity.deviceId(),
         type: type,
-        projectId: _selectedProjectId,
+        projectId: task.projectId,
+        taskId: task.id,
       );
+
+      // Статус задачи на сервере: руководитель должен видеть «в работе»
+      // и «на паузе» сразу. Офлайн-ошибка не критична.
+      try {
+        await widget.api.updateTaskStatus(task.id, _statusForEvent(type));
+      } on ApiException {
+        // уйдёт при следующем действии, когда связь появится
+      }
 
       // Отправка сразу: если связи нет, запись останется в Pending и
       // уйдёт при следующей синхронизации.
       final outcome = await widget.sync.syncNow();
       await _refresh();
+      await _loadTasks();
 
       _show(
         '${type.label}: записано. ${outcome.ok ? outcome.summary : 'в очереди — ${outcome.error}'}',
@@ -179,6 +241,7 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final outcome = await widget.sync.syncNow();
       await _refresh();
+      await _loadTasks();
       _show(outcome.summary, isError: !outcome.ok);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -187,7 +250,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Ручная корректировка времени записи (FR7).
   ///
-  /// Климент не пытается сам решать, разрешена ли правка: сервер
+  /// Клиент не пытается сам решать, разрешена ли правка: сервер
   /// проверяет окно через PeriodEditGuard и возвращает 400 с текстом,
   /// который мы и показываем.
   Future<void> _editEvent(WorkEvent event) async {
@@ -254,6 +317,29 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Подзадачи задачи: список проделанной работы и форма добавления новой.
+  Future<void> _openSubtasks() async {
+    final task = _selectedTask;
+
+    if (task == null) {
+      _show('Сначала выберите задачу', isError: true);
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => _SubtasksSheet(
+        api: widget.api,
+        task: task,
+        onChanged: () async {
+          await _loadTasks();
+          await _refresh();
+        },
+      ),
+    );
+  }
+
   void _show(String text, {bool isError = false}) {
     if (!mounted) return;
     setState(() {
@@ -268,6 +354,17 @@ class _HomeScreenState extends State<HomeScreen> {
     return '${two(l.day)}.${two(l.month)}.${l.year} '
         '${two(l.hour)}:${two(l.minute)}';
   }
+
+  static String _minutes(int m) =>
+      m >= 60 ? '${m ~/ 60} ч ${m % 60} мин' : '$m мин';
+
+  /// Статус задачи на сервере, соответствующий событию таймера.
+  static String _statusForEvent(WorkEventType type) => switch (type) {
+        WorkEventType.startWork => 'InProgress',
+        WorkEventType.endBreak => 'InProgress',
+        WorkEventType.startBreak => 'Paused',
+        WorkEventType.endWork => 'Done',
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -293,9 +390,15 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 12),
             _summaryRow(),
             const SizedBox(height: 16),
-            if (_projects.isNotEmpty) _projectPicker(),
+            _taskPicker(),
             const SizedBox(height: 12),
             _actionButtons(),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.list_alt),
+              label: const Text('Подзадачи и проделанная работа'),
+              onPressed: _selectedTask == null || _busy ? null : _openSubtasks,
+            ),
             const SizedBox(height: 16),
             _syncBanner(),
             if (_message != null) ...[
@@ -327,7 +430,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: ListTile(
                       leading: Icon(_iconFor(e.type)),
                       title: Text(e.type.label),
-                      subtitle: Text(_fmt(e.timestamp)),
+                      subtitle: Text(
+                          '${_fmt(e.timestamp)}${_taskLabel(e.taskId)}'),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -352,7 +456,15 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// Название задачи для строки истории (если она есть в загруженном списке).
+  String _taskLabel(String? taskId) {
+    if (taskId == null) return '';
+    final known = _firstWhereOrNull(_tasks, (t) => t.id == taskId);
+    return known == null ? '' : ' · ${known.title}';
+  }
+
   Widget _statusCard() {
+    final task = _selectedTask;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -366,6 +478,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 children: [
                   Text(_state.label,
                       style: Theme.of(context).textTheme.titleLarge),
+                  Text(task == null
+                      ? 'Задача не выбрана'
+                      : '${task.title} · ${task.projectName ?? ''}'),
                   Text('Сегодня: ${_summary.workLabel}, перерыв ${_summary.breakLabel}'),
                 ],
               ),
@@ -407,63 +522,111 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _projectPicker() {
-    return DropdownButtonFormField<String?>(
-      initialValue: _selectedProjectId,
-      decoration: const InputDecoration(
-        labelText: 'Проект (необязательно)',
-        border: OutlineInputBorder(),
-      ),
-      items: [
-        const DropdownMenuItem<String?>(
-            value: null, child: Text('Без проекта')),
-        ..._projects.map((pr) => DropdownMenuItem<String?>(
-              value: pr.id,
-              child: Text(pr.name),
-            )),
+  Widget _taskPicker() {
+    final task = _selectedTask;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DropdownButtonFormField<String>(
+          initialValue: _selectedProjectId,
+          decoration: const InputDecoration(
+            labelText: 'Проект',
+            border: OutlineInputBorder(),
+          ),
+          items: _projects
+              .map((pr) => DropdownMenuItem<String>(
+                    value: pr.id,
+                    child: Text(
+                      pr.myRole == 'Member' ? pr.name : '${pr.name} (ответственный)',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ))
+              .toList(),
+          onChanged: _projects.isEmpty
+              ? null
+              : (v) {
+                  setState(() {
+                    _selectedProjectId = v;
+                    _selectedTask = null;
+                    _tasks = [];
+                  });
+                  _loadTasks();
+                },
+        ),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<String>(
+          initialValue: task?.id,
+          decoration: InputDecoration(
+            labelText: 'Задача',
+            border: const OutlineInputBorder(),
+            helperText: _tasks.isEmpty
+                ? 'В этом проекте нет доступных задач'
+                : (task == null
+                    ? 'Выберите задачу — время учитывается по ней'
+                    : 'таймер ${_minutes(task.trackedMinutes)} · подзадачи '
+                        '${_minutes(task.subtaskMinutes)} · до '
+                        '${_fmt(task.dueDate)}'),
+          ),
+          items: _tasks
+              .map((t) => DropdownMenuItem<String>(
+                    value: t.id,
+                    child: Text(
+                      t.canTrack ? t.title : '${t.title} (только просмотр)',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ))
+              .toList(),
+          onChanged: _tasks.isEmpty
+              ? null
+              : (v) {
+                  setState(() {
+                    _selectedTask =
+                        _firstWhereOrNull(_tasks, (t) => t.id == v);
+                  });
+                },
+        ),
       ],
-      onChanged: (v) => setState(() => _selectedProjectId = v),
     );
   }
 
   Widget _actionButtons() {
+    final task = _selectedTask;
+    final enabled = !_busy && task != null && task.canTrack;
+
     return Column(
       children: [
         if (_state == _DayState.working) ...[
           FilledButton.icon(
-            icon: const Icon(Icons.local_cafe),
-            label: const Text('Перерыв — начало'),
-            onPressed: _busy
-                ? null
-                : () => _record(WorkEventType.startBreak),
+            icon: const Icon(Icons.pause),
+            label: const Text('Поставить задачу на паузу'),
+            onPressed:
+                enabled ? () => _record(WorkEventType.startBreak) : null,
           ),
           const SizedBox(height: 8),
           FilledButton.tonalIcon(
             icon: const Icon(Icons.flag),
-            label: const Text('Закончить день'),
-            onPressed:
-                _busy ? null : () => _record(WorkEventType.endWork),
+            label: const Text('Завершить задачу'),
+            onPressed: enabled ? () => _record(WorkEventType.endWork) : null,
           ),
         ] else if (_state == _DayState.onBreak) ...[
           FilledButton.icon(
             icon: const Icon(Icons.play_arrow),
-            label: const Text('Перерыв — конец'),
+            label: const Text('Продолжить задачу'),
             onPressed:
-                _busy ? null : () => _record(WorkEventType.endBreak),
+                enabled ? () => _record(WorkEventType.endBreak) : null,
           ),
           const SizedBox(height: 8),
           FilledButton.tonalIcon(
             icon: const Icon(Icons.flag),
-            label: const Text('Закончить день'),
-            onPressed:
-                _busy ? null : () => _record(WorkEventType.endWork),
+            label: const Text('Завершить задачу'),
+            onPressed: enabled ? () => _record(WorkEventType.endWork) : null,
           ),
         ] else ...[
           FilledButton.icon(
             icon: const Icon(Icons.play_arrow),
-            label: const Text('Начать день'),
-            onPressed:
-                _busy ? null : () => _record(WorkEventType.startWork),
+            label: const Text('Начать задачу'),
+            onPressed: enabled ? () => _record(WorkEventType.startWork) : null,
           ),
         ],
       ],
@@ -507,7 +670,221 @@ class _HomeScreenState extends State<HomeScreen> {
   IconData _iconFor(WorkEventType type) => switch (type) {
         WorkEventType.startWork => Icons.play_arrow,
         WorkEventType.endWork => Icons.stop,
-        WorkEventType.startBreak => Icons.local_cafe,
-        WorkEventType.endBreak => Icons.coffee_outlined,
+        WorkEventType.startBreak => Icons.pause,
+        WorkEventType.endBreak => Icons.play_circle_outline,
       };
+}
+
+/// Первый элемент, удовлетворяющий условию, или `null`.
+///
+/// Собственный хелпер вместо `package:collection`, чтобы не тянуть
+/// дополнительный импорт ради одной операции.
+T? _firstWhereOrNull<T>(Iterable<T> items, bool Function(T) test) {
+  for (final item in items) {
+    if (test(item)) return item;
+  }
+  return null;
+}
+
+/// Нижняя панель подзадач: список проделанной работы и форма добавления.
+///
+/// Подзадачи хранятся только на сервере (в локальную очередь не входят),
+/// поэтому добавление требует связи — при офлайне показывается сообщение.
+class _SubtasksSheet extends StatefulWidget {
+  final ApiClient api;
+  final TaskInfo task;
+  final Future<void> Function() onChanged;
+
+  const _SubtasksSheet({
+    required this.api,
+    required this.task,
+    required this.onChanged,
+  });
+
+  @override
+  State<_SubtasksSheet> createState() => _SubtasksSheetState();
+}
+
+class _SubtasksSheetState extends State<_SubtasksSheet> {
+  final _titleController = TextEditingController();
+  final _descriptionController = TextEditingController();
+  final _minutesController = TextEditingController(text: '30');
+
+  List<SubtaskInfo> _subtasks = [];
+  bool _busy = false;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _descriptionController.dispose();
+    _minutesController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final subtasks = await widget.api.subtasks(widget.task.id);
+      if (!mounted) return;
+      setState(() {
+        _subtasks = subtasks;
+        _loading = false;
+        _error = null;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.message;
+      });
+    }
+  }
+
+  Future<void> _add() async {
+    final title = _titleController.text.trim();
+    final minutes = int.tryParse(_minutesController.text.trim());
+
+    if (title.isEmpty) {
+      setState(() => _error = 'Укажите, что сделано');
+      return;
+    }
+
+    if (minutes == null || minutes < 0) {
+      setState(() => _error = 'Время указывается целым числом минут');
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+
+    try {
+      await widget.api.addSubtask(
+        widget.task.id,
+        title: title,
+        description: _descriptionController.text.trim().isEmpty
+            ? null
+            : _descriptionController.text.trim(),
+        minutesSpent: minutes,
+      );
+
+      _titleController.clear();
+      _descriptionController.clear();
+      _minutesController.text = '30';
+
+      await _load();
+      await widget.onChanged();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final task = widget.task;
+
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 16,
+        right: 16,
+        top: 16,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(task.title,
+                style: Theme.of(context).textTheme.titleLarge),
+            Text('${task.projectName ?? ''} · срок до '
+                '${task.dueDate.day.toString().padLeft(2, '0')}.'
+                '${task.dueDate.month.toString().padLeft(2, '0')}.'
+                '${task.dueDate.year}'),
+            const SizedBox(height: 12),
+            if (_loading)
+              const Center(
+                  child: Padding(
+                padding: EdgeInsets.all(16),
+                child: CircularProgressIndicator(),
+              ))
+            else if (_subtasks.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Text('Подзадач пока нет — добавьте первую'),
+              )
+            else
+              ..._subtasks.map((s) => Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      dense: true,
+                      leading: Icon(
+                        s.isCompleted ? Icons.check_circle : Icons.radio_button_unchecked,
+                        color: s.isCompleted ? Colors.green : Colors.grey,
+                      ),
+                      title: Text(s.title),
+                      subtitle: Text(
+                        [
+                          if (s.description != null && s.description!.isNotEmpty)
+                            s.description!,
+                          '${s.minutesSpent} мин',
+                        ].join(' · '),
+                      ),
+                    ),
+                  )),
+            const SizedBox(height: 12),
+            Text('Новая подзадача',
+                style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _titleController,
+              decoration: const InputDecoration(
+                labelText: 'Что сделано',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _descriptionController,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Описание результата',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _minutesController,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Затрачено минут',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(_error!, style: const TextStyle(color: Colors.red)),
+            ],
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              icon: const Icon(Icons.add),
+              label: const Text('Добавить подзадачу'),
+              onPressed: _busy ? null : _add,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

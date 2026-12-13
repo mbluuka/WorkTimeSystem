@@ -32,8 +32,8 @@ public class UsersController : ControllerBase
 
         IQueryable<User> query = _dbContext.Users.AsNoTracking();
 
-        if (currentRole != "Admin")
-            query = query.Where(u => u.Role == "Employee" || u.Role == "Manager");
+        if (!Roles.IsAdmin(currentRole))
+            query = query.Where(u => u.Role == Roles.Employee || u.Role == Roles.Manager);
 
         var users = await query
             .OrderBy(u => u.Email)
@@ -55,7 +55,7 @@ public class UsersController : ControllerBase
         if (user is null)
             return NotFound();
 
-        if (currentRole != "Admin" && user.Role == "Admin")
+        if (!Roles.IsAdmin(currentRole) && Roles.IsAdmin(user.Role))
             return Forbid();
 
         return Ok(ToResponse(user));
@@ -71,7 +71,7 @@ public class UsersController : ControllerBase
             return BadRequest(new { message = "Email and password required" });
 
         if (!IsValidRole(req.Role))
-            return BadRequest(new { message = "Invalid role. Allowed: Employee, Manager, Admin" });
+            return BadRequest(new { message = "Invalid role. Allowed: Employee, Manager, Admin, Director" });
 
         var exists = await _dbContext.Users.AnyAsync(u => u.Email == req.Email);
         if (exists)
@@ -221,13 +221,13 @@ public class UsersController : ControllerBase
         if (!Guid.TryParse(userIdClaim, out currentUserId))
             return false;
 
-        var role = User.FindFirstValue(ClaimTypes.Role) ?? "Employee";
-        return role == "Admin";
+        var role = User.FindFirstValue(ClaimTypes.Role) ?? Roles.Employee;
+        return Roles.IsAdmin(role);
     }
 
     private static bool IsValidRole(string? role)
     {
-        return role is "Employee" or "Manager" or "Admin";
+        return Roles.IsValid(role);
     }
 
     private async Task LogAudit(Guid adminId, string action, Guid? targetUserId, string? details)

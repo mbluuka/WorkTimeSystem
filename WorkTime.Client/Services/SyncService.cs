@@ -56,7 +56,8 @@ public class SyncService
                         timestamp = workEvent.Timestamp,
                         createdAt = workEvent.CreatedAt,
                         deviceSeq = workEvent.DeviceSeq,
-                        projectId = workEvent.ProjectId
+                        projectId = workEvent.ProjectId,
+                        taskId = workEvent.TaskId
                     });
 
                 if (response.IsSuccessStatusCode)

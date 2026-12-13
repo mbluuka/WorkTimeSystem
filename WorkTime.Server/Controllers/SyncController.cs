@@ -82,8 +82,7 @@ public class SyncController : ControllerBase
                  * нельзя раскрывать её содержимое.
                  */
                 if (existing.UserId != currentUserId &&
-                    currentRole != "Admin" &&
-                    currentRole != "Manager")
+                    !Models.Roles.IsManager(currentRole))
                 {
                     results.Add(new SyncOperationResult
                     {
@@ -160,8 +159,7 @@ public class SyncController : ControllerBase
              *
              * Manager/Admin могут работать с другими пользователями.
              */
-            if (currentRole != "Admin" &&
-                currentRole != "Manager" &&
+            if (!Models.Roles.IsManager(currentRole) &&
                 op.UserId != currentUserId)
             {
                 results.Add(new SyncOperationResult

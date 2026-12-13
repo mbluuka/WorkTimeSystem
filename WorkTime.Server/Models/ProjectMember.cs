@@ -1,9 +1,9 @@
 namespace WorkTime.Server.Models;
 
 /// <summary>
-/// Привязка пользователя к проекту. Только Admin может добавлять/удалять
-/// участников, но Manager (владелец проекта) тоже может просматривать свой
-/// список и работать с проектом.
+/// Привязка пользователя к проекту. Руководитель проекта (Manager) назначает
+/// ответственных, ответственные — рабочих. Участник с ролью Responsible
+/// может создавать задачи проекта.
 /// </summary>
 public class ProjectMember
 {
@@ -12,4 +12,6 @@ public class ProjectMember
 
     public Guid UserId { get; set; }
     public User? User { get; set; }
+
+    public ProjectMemberRole ProjectRole { get; set; } = ProjectMemberRole.Member;
 }

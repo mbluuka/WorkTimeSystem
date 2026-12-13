@@ -7,13 +7,12 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using WorkTime.Client.Models;
+using WorkTime.Client.Services;
 using WorkTime.Client.Storage;
 
 namespace WorkTime.Desktop.Services;
 
 public record AuthResponse(string Token, string Role);
-
-public record ProjectInfo(Guid Id, string Name, string? Description);
 
 /// <summary>
 /// Тонкий HTTP-слой над серверным API. Локальное хранение и очередь
@@ -122,18 +121,16 @@ public class DesktopApiClient
         }
     }
 
-    public async Task<List<ProjectInfo>> GetProjectsAsync()
-    {
-        try
-        {
-            var projects = await _http.GetFromJsonAsync<List<ProjectInfo>>("api/projects", JsonOptions);
-            return projects ?? new List<ProjectInfo>();
-        }
-        catch
-        {
-            return new List<ProjectInfo>();
-        }
-    }
+    /// <summary>
+    /// Задачи и проекты — через общий слой `WorkTime.Client.Services.TaskApi`,
+    /// чтобы десктоп и консоль работали с одним контрактом и одними моделями.
+    /// </summary>
+    public TaskApi Tasks => _tasks ??= new TaskApi(_http);
+
+    private TaskApi? _tasks;
+
+    public async Task<List<ProjectInfo>> GetProjectsAsync() =>
+        await Tasks.GetProjectsAsync() ?? new List<ProjectInfo>();
 
     /// <summary>
     /// Отправляет локальную очередь Pending на сервер. Общий local-first слой
@@ -190,7 +187,8 @@ public class DesktopApiClient
             timestamp = workEvent.Timestamp,
             createdAt = workEvent.CreatedAt,
             deviceSeq = workEvent.DeviceSeq,
-            projectId = workEvent.ProjectId
+            projectId = workEvent.ProjectId,
+            taskId = workEvent.TaskId
         }, JsonOptions);
 
     private record DeviceInfo(Guid Id, Guid UserId, string Name, string Platform);

@@ -103,7 +103,7 @@ public class AuditLogsController : ControllerBase
         if (!Guid.TryParse(userIdClaim, out currentUserId))
             return false;
 
-        var role = User.FindFirstValue(ClaimTypes.Role) ?? "Employee";
-        return role == "Admin";
+        var role = User.FindFirstValue(ClaimTypes.Role) ?? Models.Roles.Employee;
+        return Models.Roles.IsAdmin(role);
     }
 }

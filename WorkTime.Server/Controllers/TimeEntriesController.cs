@@ -41,7 +41,7 @@ public class TimeEntriesController : ControllerBase
             return Unauthorized();
 
         // Employee can only see own entries
-        var targetUserId = (currentRole == "Admin" || currentRole == "Manager")
+        var targetUserId = Roles.IsManager(currentRole)
             ? userId ?? currentUserId
             : currentUserId;
 
@@ -98,7 +98,7 @@ public class TimeEntriesController : ControllerBase
         if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
             return Unauthorized();
 
-        if (currentRole != "Admin" && currentRole != "Manager" && req.UserId != currentUserId)
+        if (!Roles.IsManager(currentRole) && req.UserId != currentUserId)
             return Forbid();
 
         var entry = new TimeEntry
@@ -202,7 +202,7 @@ public class TimeEntriesController : ControllerBase
 
     private static bool CanAccessData(Guid currentUserId, string currentRole, Guid targetUserId)
     {
-        return currentRole == "Admin" || currentRole == "Manager" || currentUserId == targetUserId;
+        return Roles.IsManager(currentRole) || currentUserId == targetUserId;
     }
 
     private List<TimeEntryResponse> GroupEventsIntoEntries(List<WorkEvent> events)

@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using WorkTime.Server.Data;
 using WorkTime.Server.DTOs;
 using WorkTime.Server.Models;
+using WorkTime.Server.Services;
 
 namespace WorkTime.Server.Controllers;
 
@@ -24,9 +25,8 @@ public class ProjectsController : ControllerBase
 
     /// <summary>
     /// Список проектов, доступных текущему пользователю.
-    /// Admin видит все проекты; остальные — проекты, где они явно добавлены
-    /// в участники, плюс проекты, где они являются менеджером. Проект без
-    /// явно заданных участников остаётся общим (доступен всем).
+    /// Admin/Director видят все проекты; остальные — проекты, где они участники
+    /// или руководитель. Проект без участников остаётся общим.
     /// </summary>
     [HttpGet]
     public async Task<ActionResult<IEnumerable<ProjectResponse>>> GetAll()
@@ -37,9 +37,11 @@ public class ProjectsController : ControllerBase
         IQueryable<Project> query = _dbContext.Projects
             .AsNoTracking()
             .Include(p => p.Members)
+            .Include(p => p.Manager)
+            .Include(p => p.Tasks)
             .AsQueryable();
 
-        if (currentRole != "Admin")
+        if (!Roles.IsAdmin(currentRole))
         {
             query = query.Where(p =>
                 p.ManagerId == currentUserId ||
@@ -51,7 +53,7 @@ public class ProjectsController : ControllerBase
             .OrderBy(p => p.Name)
             .ToListAsync();
 
-        return Ok(projects.Select(ToResponse));
+        return Ok(projects.Select(p => ToResponse(p, currentUserId, currentRole)));
     }
 
     [HttpGet("{id:guid}")]
@@ -60,25 +62,28 @@ public class ProjectsController : ControllerBase
         if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
             return Unauthorized();
 
-        var project = await _dbContext.Projects
-            .AsNoTracking()
-            .Include(p => p.Members)
-            .FirstOrDefaultAsync(p => p.Id == id);
-
+        var project = await LoadProjectAsync(id);
         if (project is null)
             return NotFound();
 
-        if (!IsProjectAccessible(project, currentUserId, currentRole))
+        if (!ProjectAccess.CanViewProject(project, currentUserId, currentRole))
             return Forbid();
 
-        return Ok(ToResponse(project));
+        return Ok(ToResponse(project, currentUserId, currentRole));
     }
 
+    /// <summary>
+    /// Создание проекта. Доступно руководителю (Manager), Admin и Director.
+    /// Создатель становится руководителем проекта.
+    /// </summary>
     [HttpPost]
     public async Task<ActionResult<ProjectResponse>> Create([FromBody] CreateProjectRequest req)
     {
         if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
             return Unauthorized();
+
+        if (!Roles.IsManager(currentRole))
+            return Forbid();
 
         if (string.IsNullOrWhiteSpace(req.Name))
             return BadRequest(new { message = "Project name is required" });
@@ -86,7 +91,7 @@ public class ProjectsController : ControllerBase
         var project = new Project
         {
             Id = Guid.NewGuid(),
-            Name = req.Name,
+            Name = req.Name.Trim(),
             Description = req.Description,
             ManagerId = currentUserId,
             CreatedAt = DateTime.UtcNow,
@@ -96,7 +101,9 @@ public class ProjectsController : ControllerBase
         _dbContext.Projects.Add(project);
         await _dbContext.SaveChangesAsync();
 
-        return CreatedAtAction(nameof(GetById), new { id = project.Id }, ToResponse(project));
+        project.Manager = await _dbContext.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == currentUserId);
+
+        return CreatedAtAction(nameof(GetById), new { id = project.Id }, ToResponse(project, currentUserId, currentRole));
     }
 
     [HttpPut("{id:guid}")]
@@ -105,23 +112,28 @@ public class ProjectsController : ControllerBase
         if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
             return Unauthorized();
 
-        var project = await _dbContext.Projects.FindAsync(id);
+        var project = await _dbContext.Projects
+            .Include(p => p.Members)
+            .FirstOrDefaultAsync(p => p.Id == id);
+
         if (project is null)
             return NotFound();
 
-        // Only manager or admin can update
-        if (currentRole != "Admin" && project.ManagerId != currentUserId)
+        if (!ProjectAccess.IsProjectManager(project, currentUserId, currentRole))
             return Forbid();
 
         if (req.Name != null)
             project.Name = req.Name;
+
         if (req.Description != null)
             project.Description = req.Description;
+
         project.UpdatedAt = DateTime.UtcNow;
 
         await _dbContext.SaveChangesAsync();
 
-        return Ok(ToResponse(project));
+        var loaded = await LoadProjectAsync(id);
+        return Ok(ToResponse(loaded!, currentUserId, currentRole));
     }
 
     [HttpDelete("{id:guid}")]
@@ -134,7 +146,7 @@ public class ProjectsController : ControllerBase
         if (project is null)
             return NotFound();
 
-        if (currentRole != "Admin" && project.ManagerId != currentUserId)
+        if (!ProjectAccess.IsProjectManager(project, currentUserId, currentRole))
             return Forbid();
 
         // WorkEvents.ProjectId -> Projects — FK без каскада, поэтому удаление
@@ -163,7 +175,9 @@ public class ProjectsController : ControllerBase
     }
 
     // ============================================================
-    // УЧАСТНИКИ ПРОЕКТА (жёсткая привязка, управляет только Admin)
+    // УЧАСТНИКИ ПРОЕКТА
+    // Руководитель проекта назначает ответственных и рабочих,
+    // ответственный добавляет рабочих.
     // ============================================================
 
     [HttpGet("{id:guid}/members")]
@@ -172,14 +186,11 @@ public class ProjectsController : ControllerBase
         if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
             return Unauthorized();
 
-        var project = await _dbContext.Projects
-            .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.Id == id);
-
+        var project = await LoadProjectAsync(id);
         if (project is null)
             return NotFound();
 
-        if (currentRole != "Admin" && project.ManagerId != currentUserId)
+        if (!ProjectAccess.CanViewProject(project, currentUserId, currentRole))
             return Forbid();
 
         var members = await _dbContext.ProjectMembers
@@ -190,7 +201,8 @@ public class ProjectsController : ControllerBase
                 UserId = u.Id,
                 Email = u.Email,
                 FullName = u.FullName,
-                Role = u.Role
+                Role = u.Role,
+                ProjectRole = m.ProjectRole
             })
             .ToListAsync();
 
@@ -200,42 +212,48 @@ public class ProjectsController : ControllerBase
     [HttpPost("{id:guid}/members")]
     public async Task<IActionResult> AddMember(Guid id, [FromBody] AddProjectMemberRequest req)
     {
-        if (!TryGetCurrentUser(out _, out var currentRole))
+        if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
             return Unauthorized();
 
-        if (currentRole != "Admin")
+        var project = await LoadProjectAsync(id);
+        if (!await CanAssignMembersAsync(project, currentUserId, currentRole, req.ProjectRole))
             return Forbid();
 
-        var projectExists = await _dbContext.Projects.AnyAsync(p => p.Id == id);
-        if (!projectExists)
-            return NotFound();
-
-        var userExists = await _dbContext.Users.AnyAsync(u => u.Id == req.UserId);
-        if (!userExists)
+        var user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == req.UserId);
+        if (user is null)
             return BadRequest(new { message = "User does not exist." });
 
-        var already = await _dbContext.ProjectMembers
-            .AnyAsync(m => m.ProjectId == id && m.UserId == req.UserId);
-        if (already)
-            return Conflict(new { message = "Пользователь уже добавлен в проект." });
+        var existing = await _dbContext.ProjectMembers
+            .FirstOrDefaultAsync(m => m.ProjectId == id && m.UserId == req.UserId);
+
+        if (existing is not null)
+        {
+            existing.ProjectRole = req.ProjectRole;
+            await _dbContext.SaveChangesAsync();
+            return NoContent();
+        }
 
         _dbContext.ProjectMembers.Add(new ProjectMember
         {
             ProjectId = id,
-            UserId = req.UserId
+            UserId = req.UserId,
+            ProjectRole = req.ProjectRole
         });
 
         await _dbContext.SaveChangesAsync();
         return NoContent();
     }
 
-    [HttpDelete("{id:guid}/members/{userId:guid}")]
-    public async Task<IActionResult> RemoveMember(Guid id, Guid userId)
+    /// <summary>Изменение проектной роли участника (Responsible/Member).</summary>
+    [HttpPut("{id:guid}/members/{userId:guid}")]
+    public async Task<IActionResult> UpdateMemberRole(
+        Guid id, Guid userId, [FromBody] AddProjectMemberRequest req)
     {
-        if (!TryGetCurrentUser(out _, out var currentRole))
+        if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
             return Unauthorized();
 
-        if (currentRole != "Admin")
+        var project = await LoadProjectAsync(id);
+        if (!await CanAssignMembersAsync(project, currentUserId, currentRole, req.ProjectRole))
             return Forbid();
 
         var member = await _dbContext.ProjectMembers
@@ -243,6 +261,39 @@ public class ProjectsController : ControllerBase
 
         if (member is null)
             return NotFound();
+
+        member.ProjectRole = req.ProjectRole;
+        await _dbContext.SaveChangesAsync();
+
+        return NoContent();
+    }
+
+    [HttpDelete("{id:guid}/members/{userId:guid}")]
+    public async Task<IActionResult> RemoveMember(Guid id, Guid userId)
+    {
+        if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
+            return Unauthorized();
+
+        var project = await LoadProjectAsync(id);
+        if (project is null)
+            return NotFound();
+
+        var member = await _dbContext.ProjectMembers
+            .FirstOrDefaultAsync(m => m.ProjectId == id && m.UserId == userId);
+
+        if (member is null)
+            return NotFound();
+
+        var isManager = ProjectAccess.IsProjectManager(project, currentUserId, currentRole);
+
+        // Ответственный может удалять только рабочих, не других ответственных.
+        var isResponsible = ProjectAccess.GetProjectRole(project, currentUserId, currentRole) == "Responsible";
+
+        if (!isManager &&
+            !(isResponsible && member.ProjectRole == ProjectMemberRole.Member))
+        {
+            return Forbid();
+        }
 
         _dbContext.ProjectMembers.Remove(member);
         await _dbContext.SaveChangesAsync();
@@ -256,35 +307,47 @@ public class ProjectsController : ControllerBase
     private bool TryGetCurrentUser(out Guid userId, out string role)
     {
         userId = Guid.Empty;
-        role = "Employee";
+        role = Roles.Employee;
 
         var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (!Guid.TryParse(userIdClaim, out userId))
             return false;
 
-        role = User.FindFirstValue(ClaimTypes.Role) ?? "Employee";
+        role = User.FindFirstValue(ClaimTypes.Role) ?? Roles.Employee;
         return true;
     }
 
-    /// <summary>
-    /// Проверка доступа к проекту. Совпадает с фильтром в GetAll: Admin — все,
-    /// менеджер — свой, остальные — участники либо общий проект без участников.
-    /// </summary>
-    private static bool IsProjectAccessible(Project project, Guid userId, string role)
+    private async Task<Project?> LoadProjectAsync(Guid projectId)
     {
-        if (role == "Admin")
-            return true;
-
-        if (project.ManagerId == userId)
-            return true;
-
-        if (project.Members.Count == 0)
-            return true;
-
-        return project.Members.Any(m => m.UserId == userId);
+        return await _dbContext.Projects
+            .AsNoTracking()
+            .Include(p => p.Members)
+            .Include(p => p.Manager)
+            .Include(p => p.Tasks)
+            .FirstOrDefaultAsync(p => p.Id == projectId);
     }
 
-    private static ProjectResponse ToResponse(Project project)
+    /// <summary>
+    /// Может ли пользователь назначать участника с указанной проектной ролью.
+    /// Руководитель проекта/Admin/Director — любую роль, ответственный — только Member.
+    /// </summary>
+    private async Task<bool> CanAssignMembersAsync(
+        Project? project, Guid userId, string role, ProjectMemberRole targetRole)
+    {
+        if (project is null)
+            return false;
+
+        if (ProjectAccess.IsProjectManager(project, userId, role))
+            return true;
+
+        var currentProjectRole = ProjectAccess.GetProjectRole(project, userId, role);
+        if (currentProjectRole == "Responsible" && targetRole == ProjectMemberRole.Member)
+            return true;
+
+        return false;
+    }
+
+    private static ProjectResponse ToResponse(Project project, Guid currentUserId, string currentRole)
     {
         return new ProjectResponse
         {
@@ -292,9 +355,13 @@ public class ProjectsController : ControllerBase
             Name = project.Name,
             Description = project.Description,
             ManagerId = project.ManagerId,
+            ManagerName = project.Manager?.FullName ?? project.Manager?.Email,
             CreatedAt = project.CreatedAt,
             UpdatedAt = project.UpdatedAt,
-            MemberCount = project.Members?.Count ?? 0
+            MemberCount = project.Members?.Count ?? 0,
+            TaskCount = project.Tasks?.Count ?? 0,
+            MyRole = ProjectAccess.GetProjectRole(project, currentUserId, currentRole),
+            CanManageTasks = ProjectAccess.CanManageTasks(project, currentUserId, currentRole)
         };
     }
 }

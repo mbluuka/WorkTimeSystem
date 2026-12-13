@@ -73,8 +73,8 @@ builder.Services.AddAuthentication(options =>
 
 builder.Services.AddAuthorization(options =>
 {
-    options.AddPolicy("RequireManager", policy => policy.RequireRole("Manager", "Admin"));
-    options.AddPolicy("RequireAdmin", policy => policy.RequireRole("Admin"));
+    options.AddPolicy("RequireManager", policy => policy.RequireRole("Manager", "Admin", "Director"));
+    options.AddPolicy("RequireAdmin", policy => policy.RequireRole("Admin", "Director"));
 });
 
 // Idempotency and caching

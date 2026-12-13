@@ -17,10 +17,97 @@ class ProjectInfo {
   final String id;
   final String name;
 
-  const ProjectInfo(this.id, this.name);
+  /// Роль пользователя в проекте: Manager / Responsible / Member.
+  final String myRole;
 
-  factory ProjectInfo.fromJson(Map<String, dynamic> j) =>
-      ProjectInfo(j['id'] as String, j['name'] as String);
+  /// Количество задач проекта.
+  final int taskCount;
+
+  const ProjectInfo(this.id, this.name, {this.myRole = 'Member', this.taskCount = 0});
+
+  factory ProjectInfo.fromJson(Map<String, dynamic> j) => ProjectInfo(
+        j['id'] as String,
+        j['name'] as String,
+        myRole: j['myRole'] as String? ?? 'Member',
+        taskCount: (j['taskCount'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// Задача проекта из `GET /api/tasks/my` (учёт времени по задачам).
+class TaskInfo {
+  final String id;
+  final String projectId;
+  final String? projectName;
+  final String title;
+  final String? description;
+  final String? assigneeName;
+  final String status;
+  final DateTime dueDate;
+  final int trackedMinutes;
+  final int subtaskMinutes;
+  final int subtaskCount;
+  final bool canTrack;
+  final bool canManage;
+
+  const TaskInfo({
+    required this.id,
+    required this.projectId,
+    required this.title,
+    required this.status,
+    required this.dueDate,
+    this.projectName,
+    this.description,
+    this.assigneeName,
+    this.trackedMinutes = 0,
+    this.subtaskMinutes = 0,
+    this.subtaskCount = 0,
+    this.canTrack = false,
+    this.canManage = false,
+  });
+
+  factory TaskInfo.fromJson(Map<String, dynamic> j) => TaskInfo(
+        id: j['id'] as String,
+        projectId: j['projectId'] as String,
+        projectName: j['projectName'] as String?,
+        title: j['title'] as String? ?? '',
+        description: j['description'] as String?,
+        assigneeName: j['assigneeName'] as String?,
+        status: j['status'] as String? ?? 'New',
+        dueDate: DateTime.parse(j['dueDate'] as String).toLocal(),
+        trackedMinutes: (j['trackedMinutes'] as num?)?.toInt() ?? 0,
+        subtaskMinutes: (j['subtaskMinutes'] as num?)?.toInt() ?? 0,
+        subtaskCount: (j['subtaskCount'] as num?)?.toInt() ?? 0,
+        canTrack: j['canTrack'] as bool? ?? false,
+        canManage: j['canManage'] as bool? ?? false,
+      );
+}
+
+/// Подзадача — запись о проделанной работе с отметкой времени.
+class SubtaskInfo {
+  final String id;
+  final String title;
+  final String? description;
+  final int minutesSpent;
+  final bool isCompleted;
+  final DateTime createdAt;
+
+  const SubtaskInfo({
+    required this.id,
+    required this.title,
+    required this.createdAt,
+    this.description,
+    this.minutesSpent = 0,
+    this.isCompleted = true,
+  });
+
+  factory SubtaskInfo.fromJson(Map<String, dynamic> j) => SubtaskInfo(
+        id: j['id'] as String,
+        title: j['title'] as String? ?? '',
+        description: j['description'] as String?,
+        minutesSpent: (j['minutesSpent'] as num?)?.toInt() ?? 0,
+        isCompleted: j['isCompleted'] as bool? ?? true,
+        createdAt: DateTime.parse(j['createdAt'] as String).toLocal(),
+      );
 }
 
 /// Ошибка уровня API: код ответа + текст, который вернул сервер.
@@ -123,6 +210,62 @@ class ApiClient {
         .toList();
   }
 
+  /// Задачи, доступные пользователю: назначенные ему, общий пул его проектов
+  /// и все задачи проектов, где он ответственный.
+  Future<List<TaskInfo>> myTasks({String? projectId}) async {
+    final query = projectId == null ? '' : '?projectId=$projectId';
+    final resp = await _http
+        .get(_u('/api/tasks/my$query'), headers: _headers)
+        .timeout(_timeout);
+    _ensureOk(resp);
+
+    return (jsonDecode(resp.body) as List<dynamic>)
+        .map((e) => TaskInfo.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// Подзадачи задачи: что сделано и сколько времени потрачено.
+  Future<List<SubtaskInfo>> subtasks(String taskId) async {
+    final resp = await _http
+        .get(_u('/api/tasks/$taskId/subtasks'), headers: _headers)
+        .timeout(_timeout);
+    _ensureOk(resp);
+
+    return (jsonDecode(resp.body) as List<dynamic>)
+        .map((e) => SubtaskInfo.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// Добавляет подзадачу с отметкой времени и текстовым описанием.
+  Future<void> addSubtask(
+    String taskId, {
+    required String title,
+    String? description,
+    required int minutesSpent,
+  }) async {
+    final resp = await _http
+        .post(_u('/api/tasks/$taskId/subtasks'),
+            headers: _headers,
+            body: jsonEncode({
+              'title': title,
+              'description': description,
+              'minutesSpent': minutesSpent,
+              'isCompleted': true,
+            }))
+        .timeout(_timeout);
+    _ensureOk(resp);
+  }
+
+  /// Меняет статус задачи (`New/InProgress/Paused/Done/Cancelled`), чтобы
+  /// в панели руководителя состояние совпадало с таймером сотрудника.
+  Future<void> updateTaskStatus(String taskId, String status) async {
+    final resp = await _http
+        .put(_u('/api/tasks/$taskId'),
+            headers: _headers, body: jsonEncode({'status': status}))
+        .timeout(_timeout);
+    _ensureOk(resp);
+  }
+
   /// Отправляет одно событие. Бросает [ApiException] с кодом и текстом —
   /// вызывающий код решает, повторять ли позже.
   Future<void> postWorkEvent(WorkEvent event) async {
@@ -135,11 +278,11 @@ class ApiClient {
 
   /// Обновление существующего события (FR7).
   ///
-  /// Отправляются ВСЕ три поля — type, timestamp, projectId. Серверный
+  /// Отправляются ВСЕ поля — type, timestamp, projectId, taskId. Серверный
   /// `UpdateWorkEventRequest.Type` не является nullable и присваивается
   /// безусловно (`workEvent.Type = req.Type`), поэтому запрос без type
   /// молча превратил бы, например, «Конец перерыва» в «Начало дня».
-  /// То же поле `projectId` без значения обнулило бы привязку к проекту.
+  /// Поля `projectId` и `taskId` без значения обнулили бы привязку.
   ///
   /// Именно здесь сервер применяет PeriodEditGuard: правка за пределами
   /// окна 7 дней для Employee/Manager возвращает 400, и клиент обязан
@@ -153,6 +296,7 @@ class ApiClient {
               'type': event.type.wireName,
               'timestamp': ts,
               'projectId': event.projectId,
+              'taskId': event.taskId,
             }))
         .timeout(_timeout);
     _ensureOk(resp);

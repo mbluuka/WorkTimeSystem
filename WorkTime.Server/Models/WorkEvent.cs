@@ -33,4 +33,10 @@ public class WorkEvent
     public Guid? ProjectId { get; set; }
 
     public Project? Project { get; set; }
+
+    // Задача проекта, на которую учитывается время (опционально для
+    // обратной совместимости со старыми клиентами).
+    public Guid? TaskId { get; set; }
+
+    public ProjectTask? Task { get; set; }
 }

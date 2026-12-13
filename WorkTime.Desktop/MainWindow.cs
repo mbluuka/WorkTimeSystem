@@ -61,6 +61,16 @@ public class MainWindow : Window
     private string _role = "Employee";
     private List<ProjectInfo> _projects = new();
 
+    /// <summary>
+    /// Все доступные пользователю задачи (назначенные, общий пул проектов,
+    /// проекты, где он ответственный). Хранятся целиком, чтобы история могла
+    /// показать название задачи даже для другого проекта.
+    /// </summary>
+    private List<TaskInfo> _allTasks = new();
+
+    /// <summary>Задачи выбранного проекта — то, что видит выпадающий список.</summary>
+    private List<TaskInfo> _projectTasks = new();
+
     private TextBox _serverBox = null!;
     private TextBox _emailBox = null!;
     private TextBox _passwordBox = null!;
@@ -80,6 +90,9 @@ public class MainWindow : Window
     private Button _endButton = null!;
     private Button _syncButton = null!;
     private ComboBox _projectBox = null!;
+    private ComboBox _taskBox = null!;
+    private TextBlock _taskHint = null!;
+    private Button _subtasksButton = null!;
     private ListBox _eventsList = null!;
 
     public MainWindow()
@@ -216,9 +229,24 @@ public class MainWindow : Window
         };
         _workPanel.Children.Add(_timerText);
 
-        _workPanel.Children.Add(Label("Проект (опционально)"));
+        _workPanel.Children.Add(Label("Проект"));
         _projectBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        _projectBox.SelectionChanged += OnProjectSelectionChanged;
         _workPanel.Children.Add(_projectBox);
+
+        _workPanel.Children.Add(Label("Задача"));
+        _taskBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        _taskBox.SelectionChanged += (_, _) => _ = RefreshAsync();
+        _workPanel.Children.Add(_taskBox);
+
+        _taskHint = new TextBlock
+        {
+            Text = "Выберите проект и задачу — время учитывается по задаче",
+            Foreground = Brushes.Gray,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12
+        };
+        _workPanel.Children.Add(_taskHint);
 
         var buttons = new Grid
         {
@@ -226,16 +254,16 @@ public class MainWindow : Window
             ColumnDefinitions = new ColumnDefinitions("*,*")
         };
 
-        _startButton = ActionButton("▶ Начать день", Brushes.SeaGreen);
+        _startButton = ActionButton("▶ Начать задачу", Brushes.SeaGreen);
         _startButton.Click += (_, _) => OnAction(WorkEventType.StartWork);
 
-        _breakButton = ActionButton("⏸ Перерыв", Brushes.DarkOrange);
+        _breakButton = ActionButton("⏸ Пауза", Brushes.DarkOrange);
         _breakButton.Click += (_, _) => OnAction(WorkEventType.StartBreak);
 
-        _resumeButton = ActionButton("▶ Вернуться", Brushes.SteelBlue);
+        _resumeButton = ActionButton("▶ Продолжить", Brushes.SteelBlue);
         _resumeButton.Click += (_, _) => OnAction(WorkEventType.EndBreak);
 
-        _endButton = ActionButton("■ Закончить день", Brushes.Firebrick);
+        _endButton = ActionButton("■ Завершить задачу", Brushes.Firebrick);
         _endButton.Click += (_, _) => OnAction(WorkEventType.EndWork);
 
         Grid.SetRow(_startButton, 0); Grid.SetColumn(_startButton, 0);
@@ -250,6 +278,16 @@ public class MainWindow : Window
         }
 
         _workPanel.Children.Add(buttons);
+
+        _subtasksButton = new Button
+        {
+            Content = "Подзадачи и проделанная работа…",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(10, 8),
+            IsEnabled = false
+        };
+        _subtasksButton.Click += OnSubtasksClick;
+        _workPanel.Children.Add(_subtasksButton);
 
         var syncRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         _syncText = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
@@ -396,6 +434,7 @@ public class MainWindow : Window
         _projects = await _api.GetProjectsAsync();
         RebuildProjectBox();
 
+        await LoadTasksAsync();
         await RefreshAsync();
         _ticker.Start();
 
@@ -410,25 +449,32 @@ public class MainWindow : Window
         _api.SetToken(null);
         _workPanel.IsVisible = false;
         _loginPanel.IsVisible = true;
+        _allTasks = new List<TaskInfo>();
+        _projectTasks = new List<TaskInfo>();
         _loginStatus.Text = "Вы вышли. Локальные записи сохранены и синхронизируются при следующем входе.";
         _loginStatus.Foreground = Brushes.Gray;
     }
 
     // ============================================================
-    // Данные и статус
+    // Проекты и задачи
     // ============================================================
 
     private void RebuildProjectBox()
     {
         _projectBox.Items.Clear();
-        _projectBox.Items.Add(new ComboBoxItem { Content = "Без проекта", Tag = (Guid?)null });
+        _projectBox.Items.Add(new ComboBoxItem { Content = "Выберите проект", Tag = (Guid?)null });
 
         foreach (var p in _projects)
         {
-            _projectBox.Items.Add(new ComboBoxItem { Content = p.Name, Tag = (Guid?)p.Id });
+            var role = p.MyRole == "Manager"
+                ? " (ответственный)"
+                : p.MyRole == "Responsible"
+                    ? " (ответственный)"
+                    : string.Empty;
+            _projectBox.Items.Add(new ComboBoxItem { Content = p.Name + role, Tag = (Guid?)p.Id });
         }
 
-        _projectBox.SelectedIndex = 0;
+        _projectBox.SelectedIndex = _projects.Count > 0 ? 1 : 0;
     }
 
     private Guid? SelectedProjectId()
@@ -444,6 +490,122 @@ public class MainWindow : Window
         return null;
     }
 
+    /// <summary>
+    /// Загружает задачи, доступные пользователю. Без фильтра — чтобы история
+    /// могла подписать событие задачи из любого проекта.
+    /// </summary>
+    private async Task LoadTasksAsync()
+    {
+        var tasks = await _api.Tasks.GetMyTasksAsync();
+
+        if (tasks is null)
+        {
+            // Нет связи: оставляем то, что уже известно, и не прячем
+            // названия задач в истории.
+            return;
+        }
+
+        _allTasks = tasks;
+        ApplyTaskFilter();
+    }
+
+    private void ApplyTaskFilter()
+    {
+        var projectId = SelectedProjectId();
+
+        _projectTasks = _allTasks
+            .Where(t => projectId is null || t.ProjectId == projectId)
+            .ToList();
+
+        RebuildTaskBox();
+    }
+
+    private void RebuildTaskBox()
+    {
+        var previous = SelectedTaskId();
+
+        _taskBox.Items.Clear();
+        _taskBox.Items.Add(new ComboBoxItem { Content = "Выберите задачу", Tag = (Guid?)null });
+
+        foreach (var t in _projectTasks)
+        {
+            var label = $"{t.Title}";
+            if (!t.CanTrack)
+            {
+                label += " — только просмотр";
+            }
+            else if (t.Status is "Done" or "Cancelled")
+            {
+                label += $" — {StatusLabel(t.Status)}";
+            }
+
+            _taskBox.Items.Add(new ComboBoxItem { Content = label, Tag = (Guid?)t.Id });
+        }
+
+        // Сохраняем выбор, если задача осталась в списке, иначе — первый пункт.
+        var index = 0;
+        if (previous is { } id)
+        {
+            for (var i = 0; i < _taskBox.Items.Count; i++)
+            {
+                if (_taskBox.Items[i] is ComboBoxItem item && item.Tag is Guid tag && tag == id)
+                {
+                    index = i;
+                    break;
+                }
+            }
+        }
+
+        _taskBox.SelectedIndex = index;
+    }
+
+    private Guid? SelectedTaskId()
+    {
+        if (_taskBox.SelectedItem is ComboBoxItem item && item.Tag is Guid id)
+        {
+            return id;
+        }
+
+        return null;
+    }
+
+    /// <summary>Задача, по которой можно учитывать время.</summary>
+    private TaskInfo? SelectedTrackableTask()
+    {
+        if (SelectedTaskId() is not { } id)
+        {
+            return null;
+        }
+
+        var task = _allTasks.Find(t => t.Id == id);
+        return task is { CanTrack: true } ? task : null;
+    }
+
+    private void OnProjectSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        ApplyTaskFilter();
+        _ = RefreshAsync();
+    }
+
+    private async void OnSubtasksClick(object? sender, RoutedEventArgs e)
+    {
+        if (SelectedTaskId() is not { } taskId)
+        {
+            return;
+        }
+
+        var window = new SubtasksWindow(_api, taskId);
+        await window.ShowDialog(this);
+
+        // Списки подзадач и наработки по задаче изменились.
+        await LoadTasksAsync();
+        await RefreshAsync();
+    }
+
+    // ============================================================
+    // Данные и статус
+    // ============================================================
+
     private async Task RefreshAsync()
     {
         var events = await _store.GetAllAsync();
@@ -455,15 +617,31 @@ public class MainWindow : Window
             .Select(x => $"{x.Timestamp.ToLocalTime():dd.MM.yyyy HH:mm}  " +
                         $"{Label(x.Type)}  " +
                         $"{ProjectName(x.ProjectId)}  " +
+                        $"{TaskTitle(x.TaskId)}  " +
                         (x.SyncStatus == SyncStatus.Pending ? "○ офлайн" : "✓ сервер"))
             .ToList();
 
         var key = StatusKey(events);
-        _startButton.IsEnabled = key is "idle" or "done";
-        _breakButton.IsEnabled = key == "working";
-        _resumeButton.IsEnabled = key == "break";
-        _endButton.IsEnabled = key is "working" or "break";
+        var task = SelectedTrackableTask();
+
+        // Учёт времени привязан к задаче: без выбранной доступной задачи
+        // кнопки работы выключены (FR: пользователь выбирает проект → задачу).
+        _startButton.IsEnabled = key is "idle" or "done" && task is not null;
+        _breakButton.IsEnabled = key == "working" && task is not null;
+        _resumeButton.IsEnabled = key == "break" && task is not null;
+        _endButton.IsEnabled = key is "working" or "break" && task is not null;
         _projectBox.IsEnabled = key is "idle" or "done";
+        _taskBox.IsEnabled = key is "idle" or "done";
+        _subtasksButton.IsEnabled = SelectedTaskId() is not null;
+
+        _taskHint.Text = task is null
+            ? (_allTasks.Count == 0
+                ? "Нет доступных задач — попросите ответственного назначить задачу вам"
+                : "Выберите задачу, по которой хотите учитывать время")
+            : $"{task.Title} · срок до {task.DueDate.ToLocalTime():dd.MM.yyyy} · " +
+              $"по таймеру {Minutes(task.TrackedMinutes)}, по подзадачам {Minutes(task.SubtaskMinutes)}";
+
+        _taskHint.Foreground = task is null ? Brushes.DarkOrange : Brushes.Gray;
 
         _syncText.Text = pending > 0
             ? $"{pending} записей ждут синхронизации"
@@ -514,6 +692,42 @@ public class MainWindow : Window
 
         return _projects.Find(p => p.Id == id)?.Name ?? "—";
     }
+
+    private string TaskTitle(Guid? taskId)
+    {
+        if (taskId is not { } id)
+        {
+            return "—";
+        }
+
+        return _allTasks.Find(t => t.Id == id)?.Title ?? "—";
+    }
+
+    private static string Minutes(long minutes) =>
+        minutes >= 60 ? $"{minutes / 60} ч {minutes % 60} мин" : $"{minutes} мин";
+
+    /// <summary>Статус задачи на языке интерфейса.</summary>
+    private static string StatusLabel(string status) => status switch
+    {
+        "InProgress" => "в работе",
+        "Paused" => "на паузе",
+        "Done" => "завершена",
+        "Cancelled" => "отменена",
+        _ => "новая"
+    };
+
+    /// <summary>
+    /// Статус задачи, соответствующий событию таймера: старт и возврат с
+    /// паузы — работа, пауза — пауза, завершение — готово.
+    /// </summary>
+    private static string StatusForEvent(WorkEventType type) => type switch
+    {
+        WorkEventType.StartWork => "InProgress",
+        WorkEventType.EndBreak => "InProgress",
+        WorkEventType.StartBreak => "Paused",
+        WorkEventType.EndWork => "Done",
+        _ => "InProgress"
+    };
 
     /// <summary>
     /// Ключ статуса по последнему событию дня. Совпадает с логикой веб-клиента,
@@ -577,6 +791,15 @@ public class MainWindow : Window
             return;
         }
 
+        var task = SelectedTrackableTask();
+
+        if (task is null)
+        {
+            _syncText.Text = "Сначала выберите доступную задачу — время учитывается по задаче.";
+            _syncText.Foreground = Brushes.DarkOrange;
+            return;
+        }
+
         SetBusy(true);
 
         try
@@ -593,12 +816,24 @@ public class MainWindow : Window
                 CreatedAt = now,
                 SyncStatus = SyncStatus.Pending,
                 DeviceSeq = await _store.NextDeviceSeqAsync(),
-                ProjectId = SelectedProjectId()
+                // Проект подставляется сервером по задаче, но локально он нужен
+                // и для отображения истории без обращения к сети.
+                ProjectId = task.ProjectId,
+                TaskId = task.Id
             });
+
+            // Статус задачи на сервере обновляем сразу: панель руководителя
+            // должна видеть «в работе / на паузе / завершена», а не только
+            // после синхронизации очереди. При отсутствии сети не критично.
+            if (!string.IsNullOrEmpty(_api.Token))
+            {
+                await _api.Tasks.UpdateTaskStatusAsync(task.Id, StatusForEvent(type));
+            }
 
             // Запись уже видна пользователю локально; отправка на сервер — в фоне.
             await RefreshAsync();
             await TrySyncAsync(auto: true);
+            await LoadTasksAsync();
         }
         catch (Exception ex)
         {
@@ -608,6 +843,7 @@ public class MainWindow : Window
         finally
         {
             SetBusy(false);
+            await RefreshAsync();
         }
     }
 
@@ -646,6 +882,9 @@ public class MainWindow : Window
             // SyncService пишет прогресс в Console — вне терминала это безопасно.
             await _api.SyncPendingEventsAsync(_store);
             await RefreshAsync();
+
+            // После успешной отправки пересчитываем наработку по задачам.
+            await LoadTasksAsync();
         }
         catch (Exception ex)
         {

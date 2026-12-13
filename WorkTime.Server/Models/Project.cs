@@ -23,4 +23,7 @@ public class Project
     public ICollection<ProjectMember> Members { get; set; } = new List<ProjectMember>();
 
     public ICollection<TimeEntry> TimeEntries { get; set; } = new List<TimeEntry>();
+
+    /// <summary>Задачи проекта — единица учёта времени.</summary>
+    public ICollection<ProjectTask> Tasks { get; set; } = new List<ProjectTask>();
 }

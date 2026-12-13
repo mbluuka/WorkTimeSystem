@@ -16,7 +16,7 @@ import '../models/work_event.dart';
 ///  - DateTime → TEXT в UTC (ISO-8601)
 class LocalEventStore {
   static const _dbName = 'worktime-local.db';
-  static const _dbVersion = 2;
+  static const _dbVersion = 3;
 
   Database? _db;
 
@@ -46,7 +46,8 @@ class LocalEventStore {
         SyncedAt TEXT,
         SyncStatus INTEGER NOT NULL DEFAULT 0,
         DeviceSeq INTEGER NOT NULL DEFAULT 0,
-        ProjectId TEXT
+        ProjectId TEXT,
+        TaskId TEXT
       )
     ''');
 
@@ -57,7 +58,7 @@ class LocalEventStore {
         'CREATE INDEX IX_WorkEvents_Timestamp ON WorkEvents (Timestamp)');
   }
 
-  /// Миграция версии 1 (без DeviceSeq/ProjectId) → 2.
+  /// Миграция версий 1→2→3.
   ///
   /// Соответствует LocalEventStore.EnsureColumnAsync в C#: колонки добавляются,
   /// если их нет, а существующие данные не трогаются.
@@ -71,6 +72,14 @@ class LocalEventStore {
       }
       if (!names.contains('ProjectId')) {
         await db.execute('ALTER TABLE WorkEvents ADD COLUMN ProjectId TEXT');
+      }
+    }
+
+    if (oldVersion < 3) {
+      final cols = await db.rawQuery('PRAGMA table_info(WorkEvents)');
+      final names = cols.map((c) => c['name'] as String).toSet();
+      if (!names.contains('TaskId')) {
+        await db.execute('ALTER TABLE WorkEvents ADD COLUMN TaskId TEXT');
       }
     }
   }
@@ -110,7 +119,8 @@ class LocalEventStore {
       {required String userId,
       required String deviceId,
       required WorkEventType type,
-      String? projectId}) async {
+      String? projectId,
+      String? taskId}) async {
     final now = DateTime.now().toUtc();
     final seq = await nextDeviceSeq();
     final event = WorkEvent(
@@ -122,6 +132,7 @@ class LocalEventStore {
       createdAt: now,
       deviceSeq: seq,
       projectId: projectId,
+      taskId: taskId,
     );
     await add(event);
     return event;

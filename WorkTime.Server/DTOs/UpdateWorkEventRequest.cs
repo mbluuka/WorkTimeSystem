@@ -11,4 +11,6 @@ public class UpdateWorkEventRequest
     public DateTime Timestamp { get; set; }
 
     public Guid? ProjectId { get; set; }
+
+    public Guid? TaskId { get; set; }
 }

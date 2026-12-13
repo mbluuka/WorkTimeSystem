@@ -10,7 +10,8 @@ public class User
 
     public string? PasswordHash { get; set; }
 
-    public string Role { get; set; } = "Employee"; // Employee/Manager/Admin/Test
+    // Employee / Manager / Admin / Director
+    public string Role { get; set; } = Roles.Employee;
 
     public string? FullName { get; set; }
 

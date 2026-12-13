@@ -188,8 +188,27 @@ export const api = {
   updateProject: (id, data) => request(`/api/projects/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteProject: (id) => request(`/api/projects/${id}`, { method: 'DELETE' }),
   getProjectMembers: (id) => request(`/api/projects/${id}/members`),
-  addProjectMember: (id, userId) => request(`/api/projects/${id}/members`, { method: 'POST', body: JSON.stringify({ userId }) }),
+  addProjectMember: (id, userId, projectRole = 'Member') =>
+    request(`/api/projects/${id}/members`, { method: 'POST', body: JSON.stringify({ userId, projectRole }) }),
+  updateProjectMember: (id, userId, projectRole) =>
+    request(`/api/projects/${id}/members/${userId}`, { method: 'PUT', body: JSON.stringify({ userId, projectRole }) }),
   removeProjectMember: (id, userId) => request(`/api/projects/${id}/members/${userId}`, { method: 'DELETE' }),
+
+  // Tasks (учёт времени по задачам)
+  getMyTasks: (projectId) =>
+    request(`/api/tasks/my${projectId ? `?projectId=${projectId}` : ''}`),
+  getProjectTasks: (projectId) => request(`/api/tasks/project/${projectId}`),
+  getTask: (id) => request(`/api/tasks/${id}`),
+  createTask: (data) => request('/api/tasks', { method: 'POST', body: JSON.stringify(data) }),
+  updateTask: (id, data) => request(`/api/tasks/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteTask: (id) => request(`/api/tasks/${id}`, { method: 'DELETE' }),
+  getSubtasks: (taskId) => request(`/api/tasks/${taskId}/subtasks`),
+  addSubtask: (taskId, data) =>
+    request(`/api/tasks/${taskId}/subtasks`, { method: 'POST', body: JSON.stringify(data) }),
+  updateSubtask: (taskId, subtaskId, data) =>
+    request(`/api/tasks/${taskId}/subtasks/${subtaskId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteSubtask: (taskId, subtaskId) =>
+    request(`/api/tasks/${taskId}/subtasks/${subtaskId}`, { method: 'DELETE' }),
 
   // TimeEntries
   getTimeEntries: (params = '') => request(`/api/timeentries${params}`),
@@ -208,6 +227,8 @@ export const api = {
     request(`/api/reports/team?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
   getTeamReportByProject: (from, to) =>
     request(`/api/reports/team/by-project?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+  getTaskReport: (from, to, projectId) =>
+    request(`/api/reports/tasks?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}${projectId ? `&projectId=${projectId}` : ''}`),
   exportPdf: (userId, from, to) =>
     downloadFile(`/api/reports/export/pdf?userId=${userId}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
       `report_${userId}.pdf`),

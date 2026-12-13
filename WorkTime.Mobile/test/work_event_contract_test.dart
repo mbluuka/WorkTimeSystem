@@ -74,6 +74,33 @@ void main() {
       expect(event.toJson().containsKey('syncStatus'), isFalse);
     });
 
+    test('taskId уходит на сервер: учёт времени ведётся по задаче', () {
+      final withTask = WorkEvent(
+        id: event.id,
+        userId: event.userId,
+        deviceId: event.deviceId,
+        type: WorkEventType.startWork,
+        timestamp: event.timestamp,
+        createdAt: event.createdAt,
+        deviceSeq: event.deviceSeq,
+        projectId: event.projectId,
+        taskId: 'dddddddd-5555-6666-7777-888888888888',
+      );
+
+      expect(withTask.toJson()['taskId'],
+          'dddddddd-5555-6666-7777-888888888888');
+      expect(
+        WorkEvent.fromDbMap(withTask.toDbMap()).taskId,
+        'dddddddd-5555-6666-7777-888888888888',
+      );
+    });
+
+    test('событие без задачи отдаёт taskId = null, а не падает', () {
+      expect(event.toJson().containsKey('taskId'), isTrue);
+      expect(event.toJson()['taskId'], isNull);
+      expect(WorkEvent.fromDbMap(event.toDbMap()).taskId, isNull);
+    });
+
     test('roundtrip через SQLite-представление сохраняет все поля', () {
       final restored = WorkEvent.fromDbMap(event.toDbMap());
 

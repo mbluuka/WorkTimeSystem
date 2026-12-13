@@ -78,6 +78,10 @@ class WorkEvent {
   final int deviceSeq;
   final String? projectId;
 
+  /// Задача проекта, над которой идёт работа (учёт времени по задачам).
+  /// Если задана, сервер сам подставит проект по задаче.
+  final String? taskId;
+
   const WorkEvent({
     required this.id,
     required this.userId,
@@ -89,6 +93,7 @@ class WorkEvent {
     this.syncedAt,
     this.syncStatus = SyncStatus.pending,
     this.projectId,
+    this.taskId,
   });
 
   WorkEvent copyWith({
@@ -106,6 +111,7 @@ class WorkEvent {
         syncedAt: syncedAt ?? this.syncedAt,
         syncStatus: syncStatus ?? this.syncStatus,
         projectId: projectId,
+        taskId: taskId,
       );
 
   /// Тело запроса `POST /api/WorkEvents`.
@@ -121,6 +127,7 @@ class WorkEvent {
         'createdAt': createdAt.toUtc().toIso8601String(),
         'deviceSeq': deviceSeq,
         'projectId': projectId,
+        'taskId': taskId,
       };
 
   /// Строка БД. Колонки соответствуют `LocalEventStore` в C#: Guid → TEXT,
@@ -136,6 +143,7 @@ class WorkEvent {
         'SyncStatus': syncStatus.dbValue,
         'DeviceSeq': deviceSeq,
         'ProjectId': projectId,
+        'TaskId': taskId,
       };
 
   static WorkEvent fromDbMap(Map<String, Object?> m) => WorkEvent(
@@ -153,6 +161,7 @@ class WorkEvent {
             : SyncStatus.pending,
         deviceSeq: (m['DeviceSeq']! as int),
         projectId: m['ProjectId'] as String?,
+        taskId: m['TaskId'] as String?,
       );
 
   // В SQLite дата хранится строкой в UTC. Явно приводим к UTC и убираем

@@ -34,14 +34,15 @@ public class PeriodEditGuard
     /// </summary>
     public string? CheckEdit(string role, DateTime timestampUtc)
     {
-        if (role == "Admin")
+        // Admin и Director правят записи за любой период.
+        if (Models.Roles.IsAdmin(role))
         {
             return null;
         }
 
         // Employee не может корректировать записи никогда: исправления
         // вносит руководитель или администратор.
-        if (role != "Manager")
+        if (!Models.Roles.IsManager(role))
         {
             return
                 "Сотрудник не может изменять или удалять записи. " +

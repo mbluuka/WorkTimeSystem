@@ -61,6 +61,8 @@ public class LocalDbContext : DbContext
                 .IsRequired();
 
             entity.Property(x => x.ProjectId);
+
+            entity.Property(x => x.TaskId);
         });
     }
 }

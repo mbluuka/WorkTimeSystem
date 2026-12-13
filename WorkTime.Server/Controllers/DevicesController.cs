@@ -28,7 +28,7 @@ public class DevicesController : ControllerBase
         IQueryable<Device> query = _dbContext.Devices.AsNoTracking();
 
         // Employee sees only own devices
-        if (currentRole != "Admin" && currentRole != "Manager")
+        if (!Roles.IsManager(currentRole))
         {
             query = query.Where(d => d.UserId == currentUserId);
         }
@@ -53,7 +53,7 @@ public class DevicesController : ControllerBase
         if (device is null)
             return NotFound();
 
-        if (currentRole != "Admin" && currentRole != "Manager" && device.UserId != currentUserId)
+        if (!Roles.IsManager(currentRole) && device.UserId != currentUserId)
             return Forbid();
 
         return Ok(ToResponse(device));
@@ -66,7 +66,7 @@ public class DevicesController : ControllerBase
             return Unauthorized();
 
         // Employee can register device only for himself
-        if (currentRole != "Admin" && currentRole != "Manager" && req.UserId != currentUserId)
+        if (!Roles.IsManager(currentRole) && req.UserId != currentUserId)
             return Forbid();
 
         var userExists = await _dbContext.Users.AnyAsync(u => u.Id == req.UserId);
@@ -114,7 +114,7 @@ public class DevicesController : ControllerBase
         if (device is null)
             return NotFound();
 
-        if (currentRole != "Admin" && currentRole != "Manager" && device.UserId != currentUserId)
+        if (!Roles.IsManager(currentRole) && device.UserId != currentUserId)
             return Forbid();
 
         _dbContext.Devices.Remove(device);

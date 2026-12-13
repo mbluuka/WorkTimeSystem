@@ -61,12 +61,12 @@ public class ReportsController : ControllerBase
         if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
             return Unauthorized();
 
-        if (currentRole != "Admin" && currentRole != "Manager")
+        if (!Roles.IsManager(currentRole))
             return Forbid();
 
-        IQueryable<User> usersQuery = currentRole == "Admin"
+        IQueryable<User> usersQuery = Roles.IsAdmin(currentRole)
             ? _dbContext.Users.AsNoTracking()
-            : _dbContext.Users.AsNoTracking().Where(u => u.Role == "Employee" || u.Role == "Manager");
+            : _dbContext.Users.AsNoTracking().Where(u => u.Role == Roles.Employee || u.Role == Roles.Manager);
 
         var users = await usersQuery.ToListAsync();
         var teamSummaries = new List<EmployeeSummary>();
@@ -117,12 +117,12 @@ public class ReportsController : ControllerBase
         if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
             return Unauthorized();
 
-        if (currentRole != "Admin" && currentRole != "Manager")
+        if (!Roles.IsManager(currentRole))
             return Forbid();
 
-        IQueryable<User> usersQuery = currentRole == "Admin"
+        IQueryable<User> usersQuery = Roles.IsAdmin(currentRole)
             ? _dbContext.Users.AsNoTracking()
-            : _dbContext.Users.AsNoTracking().Where(u => u.Role == "Employee" || u.Role == "Manager");
+            : _dbContext.Users.AsNoTracking().Where(u => u.Role == Roles.Employee || u.Role == Roles.Manager);
 
         var users = await usersQuery.ToListAsync();
         var userIds = users.Select(u => u.Id).ToList();
@@ -205,6 +205,143 @@ public class ReportsController : ControllerBase
         return Ok(response);
     }
 
+    /// <summary>
+    /// Отчёт по задачам (FR14): сколько времени ушло на каждую задачу
+    /// за период. Учитывает и таймер (WorkEvent с TaskId), и ручные
+    /// записи из подзадач. Manager видит свои проекты, Admin/Director — все.
+    /// </summary>
+    [HttpGet("tasks")]
+    public async Task<ActionResult<TaskReportResponse>> GetTaskReport(
+        [FromQuery] DateTime from,
+        [FromQuery] DateTime to,
+        [FromQuery] Guid? projectId = null)
+    {
+        if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
+            return Unauthorized();
+
+        // Отчёт по задачам доступен руководителям, Admin/Director и
+        // ответственным в проекте (они отвечают за выполнение задач).
+        var isPrivileged = Roles.IsManager(currentRole);
+
+        IQueryable<Project> projectQuery = _dbContext.Projects.AsNoTracking().Include(p => p.Members);
+
+        if (!isPrivileged)
+        {
+            projectQuery = projectQuery.Where(p =>
+                p.ManagerId == currentUserId ||
+                p.Members.Any(m => m.UserId == currentUserId &&
+                                   m.ProjectRole == ProjectMemberRole.Responsible));
+        }
+
+        if (projectId.HasValue)
+            projectQuery = projectQuery.Where(p => p.Id == projectId.Value);
+
+        var projects = await projectQuery.ToListAsync();
+
+        if (!isPrivileged && projects.Count == 0)
+            return Forbid();
+
+        var projectIds = projects.Select(p => p.Id).ToList();
+        var projectNameById = projects.ToDictionary(p => p.Id, p => p.Name);
+
+        var tasks = await _dbContext.ProjectTasks
+            .AsNoTracking()
+            .Include(t => t.Assignee)
+            .Where(t => projectIds.Contains(t.ProjectId))
+            .OrderBy(t => t.DueDate)
+            .ToListAsync();
+
+        var taskIds = tasks.Select(t => t.Id).ToList();
+
+        var events = await _dbContext.WorkEvents
+            .AsNoTracking()
+            .Where(e => e.TaskId.HasValue &&
+                        taskIds.Contains(e.TaskId.Value) &&
+                        e.Timestamp >= from && e.Timestamp <= to)
+            .OrderBy(e => e.Timestamp)
+            .ToListAsync();
+
+        var subtasks = await _dbContext.TaskSubtasks
+            .AsNoTracking()
+            .Where(s => taskIds.Contains(s.TaskId) &&
+                        s.CreatedAt >= from && s.CreatedAt <= to)
+            .ToListAsync();
+
+        var users = await _dbContext.Users
+            .AsNoTracking()
+            .ToDictionaryAsync(u => u.Id, u => u.FullName ?? u.Email);
+
+        var trackedByTaskUser = ComputeTrackedByTaskAndUser(events);
+
+        var taskSummaries = new List<TaskSummary>();
+        long totalTracked = 0;
+        long totalSubtask = 0;
+
+        foreach (var task in tasks)
+        {
+            var taskEvents = trackedByTaskUser
+                .Where(kv => kv.Key.TaskId == task.Id)
+                .ToList();
+
+            var taskSubtasks = subtasks.Where(s => s.TaskId == task.Id).ToList();
+
+            var tracked = taskEvents.Sum(kv => kv.Value);
+            var subtaskMinutes = taskSubtasks.Sum(s => (long)s.MinutesSpent);
+
+            // Задачи без активности в периоде не показываем, чтобы отчёт был по факту.
+            if (tracked == 0 && subtaskMinutes == 0 && taskSubtasks.Count == 0)
+                continue;
+
+            var summary = new TaskSummary
+            {
+                TaskId = task.Id,
+                ProjectId = task.ProjectId,
+                ProjectName = projectNameById.GetValueOrDefault(task.ProjectId),
+                Title = task.Title,
+                Status = task.Status.ToString(),
+                AssigneeName = task.Assignee?.FullName ?? task.Assignee?.Email,
+                StartDate = task.StartDate,
+                DueDate = task.DueDate,
+                TrackedMinutes = tracked,
+                SubtaskMinutes = subtaskMinutes,
+                SubtaskCount = taskSubtasks.Count
+            };
+
+            var userIds = taskEvents.Select(kv => kv.Key.UserId)
+                .Concat(taskSubtasks.Select(s => s.UserId))
+                .Distinct();
+
+            foreach (var id in userIds)
+            {
+                summary.Employees.Add(new EmployeeSummary
+                {
+                    UserId = id,
+                    UserName = users.GetValueOrDefault(id),
+                    TotalWorkMinutes = taskEvents.Where(kv => kv.Key.UserId == id).Sum(kv => kv.Value),
+                    TotalBreakMinutes = taskSubtasks.Where(s => s.UserId == id).Sum(s => (long)s.MinutesSpent),
+                    DaysWorked = 0
+                });
+            }
+
+            taskSummaries.Add(summary);
+            totalTracked += tracked;
+            totalSubtask += subtaskMinutes;
+        }
+
+        var response = new TaskReportResponse
+        {
+            From = from,
+            To = to,
+            Tasks = taskSummaries,
+            TotalTrackedMinutes = totalTracked,
+            TotalSubtaskMinutes = totalSubtask
+        };
+
+        await SaveReportAsync(currentUserId, from, to, "tasks", response);
+
+        return Ok(response);
+    }
+
     [HttpGet("export/pdf")]
     public async Task<IActionResult> ExportPdf(
         [FromQuery] Guid userId,
@@ -214,9 +351,9 @@ public class ReportsController : ControllerBase
         if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
             return Unauthorized();
 
-        // PDF-отчёт — привилегия администратора (расширенный экспорт:
+        // PDF-отчёт — привилегия администратора/директора (расширенный экспорт:
         // POST /export/pdf). Обычный пользователь скачивает только XLSX.
-        if (currentRole != "Admin")
+        if (!Roles.IsAdmin(currentRole))
             return Forbid();
 
         var events = await _dbContext.WorkEvents
@@ -415,8 +552,8 @@ public class ReportsController : ControllerBase
         if (!TryGetCurrentUser(out _, out var currentRole))
             return Unauthorized();
 
-        // Расширенный сводный экспорт — привилегия администратора.
-        if (currentRole != "Admin")
+        // Расширенный сводный экспорт — привилегия администратора/директора.
+        if (!Roles.IsAdmin(currentRole))
             return Forbid();
 
         var eventsQuery = _dbContext.WorkEvents
@@ -556,7 +693,47 @@ public class ReportsController : ControllerBase
 
     private static bool CanAccessData(Guid currentUserId, string currentRole, Guid targetUserId)
     {
-        return currentRole == "Admin" || currentRole == "Manager" || currentUserId == targetUserId;
+        return Roles.IsManager(currentRole) || currentUserId == targetUserId;
+    }
+
+    /// <summary>
+    /// Время таймера по паре (задача, сотрудник): интервалы
+    /// StartWork/EndBreak → StartBreak/EndWork. Незакрытый интервал
+    /// считается до текущего момента.
+    /// </summary>
+    private static Dictionary<(Guid TaskId, Guid UserId), long> ComputeTrackedByTaskAndUser(
+        List<WorkEvent> events)
+    {
+        var result = new Dictionary<(Guid, Guid), long>();
+
+        foreach (var group in events
+                     .Where(e => e.TaskId.HasValue)
+                     .GroupBy(e => (TaskId: e.TaskId!.Value, e.UserId)))
+        {
+            DateTime? runningSince = null;
+            long minutes = 0;
+
+            foreach (var ev in group.OrderBy(e => e.Timestamp))
+            {
+                var isStart = ev.Type is WorkEventType.StartWork or WorkEventType.EndBreak;
+                var isStop = ev.Type is WorkEventType.StartBreak or WorkEventType.EndWork;
+
+                if (isStart && runningSince is null)
+                    runningSince = ev.Timestamp;
+                else if (isStop && runningSince is not null)
+                {
+                    minutes += (long)Math.Max(0, (ev.Timestamp - runningSince.Value).TotalMinutes);
+                    runningSince = null;
+                }
+            }
+
+            if (runningSince is not null)
+                minutes += (long)Math.Max(0, (DateTime.UtcNow - runningSince.Value).TotalMinutes);
+
+            result[group.Key] = minutes;
+        }
+
+        return result;
     }
 
     private ReportSummaryResponse BuildSummary(Guid userId, List<WorkEvent> events, DateTime from, DateTime to)

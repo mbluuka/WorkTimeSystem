@@ -22,6 +22,8 @@ public class WorkTimeDbContext : DbContext
     public DbSet<IdempotencyEntry> IdempotencyEntries => Set<IdempotencyEntry>();
     public DbSet<SyncQueueEntry> SyncQueue => Set<SyncQueueEntry>();
     public DbSet<ProjectMember> ProjectMembers => Set<ProjectMember>();
+    public DbSet<ProjectTask> ProjectTasks => Set<ProjectTask>();
+    public DbSet<TaskSubtask> TaskSubtasks => Set<TaskSubtask>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -109,6 +111,13 @@ public class WorkTimeDbContext : DbContext
                 x.Timestamp
             });
 
+            entity.HasIndex(x => x.TaskId);
+
+            entity.HasOne(x => x.Task)
+                .WithMany()
+                .HasForeignKey(x => x.TaskId)
+                .OnDelete(DeleteBehavior.SetNull);
+
             entity.Property(x => x.SyncedAt);
         });
 
@@ -180,10 +189,66 @@ public class WorkTimeDbContext : DbContext
         {
             entity.HasKey(x => new { x.ProjectId, x.UserId });
 
+            entity.Property(x => x.ProjectRole)
+                .HasConversion<string>()
+                .HasMaxLength(20);
+
             entity.HasOne(x => x.Project)
                 .WithMany(x => x.Members)
                 .HasForeignKey(x => x.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ProjectTask>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Title)
+                .IsRequired()
+                .HasMaxLength(300);
+
+            entity.Property(x => x.Status)
+                .HasConversion<string>()
+                .HasMaxLength(20);
+
+            entity.HasIndex(x => new { x.ProjectId, x.Status });
+            entity.HasIndex(x => x.AssigneeId);
+
+            entity.HasOne(x => x.Project)
+                .WithMany(x => x.Tasks)
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Assignee)
+                .WithMany()
+                .HasForeignKey(x => x.AssigneeId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(x => x.CreatedBy)
+                .WithMany()
+                .HasForeignKey(x => x.CreatedById)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasMany(x => x.Subtasks)
+                .WithOne(x => x.Task)
+                .HasForeignKey(x => x.TaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TaskSubtask>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Title)
+                .IsRequired()
+                .HasMaxLength(300);
+
+            entity.HasIndex(x => new { x.TaskId, x.CreatedAt });
 
             entity.HasOne(x => x.User)
                 .WithMany()
