@@ -120,15 +120,34 @@ if (!Directory.Exists(wwwrootPath))
 
 if (Directory.Exists(wwwrootPath))
 {
+    // UseDefaultFiles переписывает "/" на "/index.html", поэтому заголовок кэша
+    // достаточно выставить в одном месте — в StaticFileOptions.
+    //
+    // Без явного Cache-Control браузер кэширует index.html эвристически: после
+    // обновления образа страница продолжает отдавать старый HTML со ссылкой на
+    // удалённый бандл, и пользователь видит прошлый интерфейс, пока не сделает
+    // жёсткую перезагрузку (Ctrl+Shift+R).
+    //
+    // index.html, service-worker.js и манифест — всегда проверяем у сервера;
+    // /assets/* — год кэша: в имени файла есть хеш Vite, устаревания не будет.
     app.UseDefaultFiles(new DefaultFilesOptions
     {
         FileProvider = new PhysicalFileProvider(wwwrootPath),
         DefaultFileNames = new List<string> { "index.html" }
     });
+
     app.UseStaticFiles(new StaticFileOptions
     {
         FileProvider = new PhysicalFileProvider(wwwrootPath),
-        RequestPath = ""
+        RequestPath = "",
+        OnPrepareResponse = ctx =>
+        {
+            var path = ctx.Context.Request.Path.Value ?? string.Empty;
+            ctx.Context.Response.Headers.CacheControl =
+                path.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase)
+                    ? "public, max-age=31536000, immutable"
+                    : "no-cache, must-revalidate";
+        }
     });
 }
 

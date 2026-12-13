@@ -10,7 +10,11 @@
 // сам SW запросы на сервер не отправляет: он будит открытые вкладки
 // сообщением SYNC_OUTBOX, а страница выполняет синхронизацию.
 
-const CACHE_NAME = 'worktime-static-v4'
+// Имя кэша должно меняться на каждом релизе PWA: изменение файла SW приводит к
+// установке новой версии, активации и событию controllerchange, по которому
+// вкладка сама перезагружается (см. registerServiceWorker.js). Без этого браузер
+// продолжает отдавать старый index.html и пользователь видит прошлый интерфейс.
+const CACHE_NAME = 'worktime-static-v5'
 const APP_SHELL = ['/index.html']
 
 self.addEventListener('install', (event) => {
