@@ -670,26 +670,30 @@ Android SDK и эмулятор в раннере не настроены, пр�
 
 ### Сквозная проверка (E2E)
 
-Требует запущенного Docker Desktop и собранного образа:
+Требует запущенного Docker Desktop. Образ собирается автоматически при `up`:
 
 ```powershell
-docker compose build server
-docker compose up -d server
+docker compose up -d
 .\verify-e2e.ps1
 ```
 
 > **Важно: образ нужно пересобирать после изменений.**
 > Docker-образ `worktimesystem-server` содержит и API, и **собранную** PWA
 > (`wwwroot`), причём сборка веба выполняется внутри образа (`npm ci && npm run build`).
-> Команда `docker compose up -d` **без** `--build` поднимет старый образ, и в браузере
-> останется прошлый интерфейс — например, у роли Director получится пустой экран, потому
-> что в старом бандле нет ни роли, ни экранов задач.
+> Поэтому в `docker-compose.yml` у сервиса `server` стоит `pull_policy: build`:
+> `docker compose up -d` пересобирает образ сам, и старый интерфейс не поднимется.
+> Пересборка занимает около минуты; чтобы пропустить её, используйте
+> `docker compose up -d --no-build`.
 >
-> Правильный порядок после правок сервера или `src/` веб-клиента:
+> Если пересборка всё же не произошла (например, старый Docker Compose игнорирует
+> `pull_policy`), соберите явно:
 > ```powershell
 > docker compose build server
-> docker compose up -d --force-recreate server
+> docker compose up -d --force-recreate --no-build server
 > ```
+> Признак проблемы: `docker compose images server` показывает образ, созданный
+> раньше последнего `git pull`.
+>
 > Если страница всё ещё отдаёт старый бандл — сбросьте кэш service worker в DevTools
 > (Application → Service Workers → Unregister) и обновите страницу с `Ctrl+F5`:
 > SW кэширует `index.html` под именем `worktime-static-v4`.
@@ -697,6 +701,15 @@ docker compose up -d server
 > Если в `localStorage` остался токен, выданный прошлым сервером, сервер ответит `401`
 > и PWA сама вернёт пользователя на форму входа (`onUnauthorized` в `src/api.js`),
 > а не оставит пустые списки.
+>
+> Проверка «на другой машине», что подтянут и поднят именно свежий код:
+> ```powershell
+> git log --oneline -1                              # ожидаем последний коммит ветки
+> docker compose images server                      # у образа дата не раньше git pull
+> curl.exe -s http://localhost:8080/ | Select-String 'assets/index-'
+> ```
+> Имя бандла в ответе сервера должно совпадать с `WorkTime.WebReact/dist/index.html`
+> из репозитория (например `index-aKgIqn7e.js`).
 
 Скрипт проверяет на живом сервере: FR7 (блокировка правки старых периодов),
 FR13 (Manager читает список пользователей), FR14 (отчёт по команде с группировкой

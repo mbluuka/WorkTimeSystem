@@ -22,6 +22,10 @@ services:
     build:
       context: .
       dockerfile: WorkTime.Server/Dockerfile
+    # PWA собирается ВНУТРИ образа (этап web-build в Dockerfile), поэтому без
+    # пересборки `up` молча поднимает старый бандл. `build` заставляет
+    # `docker compose up -d` пересобирать образ при каждом запуске.
+    pull_policy: build
     container_name: worktime-server
     restart: unless-stopped
     depends_on:
