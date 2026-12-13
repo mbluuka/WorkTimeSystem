@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using WorkTime.Server.Data;
 using WorkTime.Server.DTOs;
 using WorkTime.Server.Models;
+using WorkTime.Server.Services;
 
 namespace WorkTime.Server.Controllers;
 
@@ -36,9 +37,9 @@ public class AuditLogsController : ControllerBase
             .AsNoTracking();
 
         if (from.HasValue)
-            query = query.Where(a => a.Timestamp >= from.Value);
+            query = query.Where(a => a.Timestamp >= UtcDates.EnsureUtc(from.Value));
         if (to.HasValue)
-            query = query.Where(a => a.Timestamp <= to.Value);
+            query = query.Where(a => a.Timestamp <= UtcDates.EnsureUtc(to.Value));
 
         var totalCount = await query.CountAsync();
         var logs = await query

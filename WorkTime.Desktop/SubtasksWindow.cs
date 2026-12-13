@@ -124,7 +124,7 @@ public class SubtasksWindow : Window
             ? "Подзадачи"
             : $"{task.Title} · срок до {task.DueDate.ToLocalTime():dd.MM.yyyy}";
 
-        var subtasks = await _api.Tasks.GetSubtasksAsync(_taskId);
+        var subtasks = await _api.Tasks.GetSubtasksAsync(_taskId) ?? new();
 
         _list.ItemsSource = subtasks
             .OrderByDescending(s => s.CreatedAt)

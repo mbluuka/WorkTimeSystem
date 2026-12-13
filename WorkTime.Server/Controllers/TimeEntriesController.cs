@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using WorkTime.Server.Data;
 using WorkTime.Server.DTOs;
 using WorkTime.Server.Models;
+using WorkTime.Server.Services;
 
 namespace WorkTime.Server.Controllers;
 
@@ -50,9 +51,9 @@ public class TimeEntriesController : ControllerBase
             .Where(w => w.UserId == targetUserId);
 
         if (from.HasValue)
-            query = query.Where(w => w.Timestamp >= from.Value);
+            query = query.Where(w => w.Timestamp >= UtcDates.EnsureUtc(from.Value));
         if (to.HasValue)
-            query = query.Where(w => w.Timestamp <= to.Value);
+            query = query.Where(w => w.Timestamp <= UtcDates.EnsureUtc(to.Value));
 
         var events = await query
             .OrderBy(w => w.Timestamp)

@@ -10,6 +10,7 @@ using QuestPDF.Infrastructure;
 using WorkTime.Server.Data;
 using WorkTime.Server.DTOs;
 using WorkTime.Server.Models;
+using WorkTime.Server.Services;
 
 namespace WorkTime.Server.Controllers;
 
@@ -39,6 +40,8 @@ public class ReportsController : ControllerBase
         if (!CanAccessData(currentUserId, currentRole, userId))
             return Forbid();
 
+        (from, to) = (UtcDates.EnsureUtc(from), UtcDates.EnsureUtc(to));
+
         var events = await _dbContext.WorkEvents
             .AsNoTracking()
             .Where(w => w.UserId == userId && w.Timestamp >= from && w.Timestamp <= to)
@@ -63,6 +66,8 @@ public class ReportsController : ControllerBase
 
         if (!Roles.IsManager(currentRole))
             return Forbid();
+
+        (from, to) = (UtcDates.EnsureUtc(from), UtcDates.EnsureUtc(to));
 
         IQueryable<User> usersQuery = Roles.IsAdmin(currentRole)
             ? _dbContext.Users.AsNoTracking()
@@ -119,6 +124,8 @@ public class ReportsController : ControllerBase
 
         if (!Roles.IsManager(currentRole))
             return Forbid();
+
+        (from, to) = (UtcDates.EnsureUtc(from), UtcDates.EnsureUtc(to));
 
         IQueryable<User> usersQuery = Roles.IsAdmin(currentRole)
             ? _dbContext.Users.AsNoTracking()
@@ -222,6 +229,8 @@ public class ReportsController : ControllerBase
         // Отчёт по задачам доступен руководителям, Admin/Director и
         // ответственным в проекте (они отвечают за выполнение задач).
         var isPrivileged = Roles.IsManager(currentRole);
+
+        (from, to) = (UtcDates.EnsureUtc(from), UtcDates.EnsureUtc(to));
 
         IQueryable<Project> projectQuery = _dbContext.Projects.AsNoTracking().Include(p => p.Members);
 
@@ -356,6 +365,8 @@ public class ReportsController : ControllerBase
         if (!Roles.IsAdmin(currentRole))
             return Forbid();
 
+        (from, to) = (UtcDates.EnsureUtc(from), UtcDates.EnsureUtc(to));
+
         var events = await _dbContext.WorkEvents
             .AsNoTracking()
             .Where(w => w.UserId == userId && w.Timestamp >= from && w.Timestamp <= to)
@@ -469,6 +480,8 @@ public class ReportsController : ControllerBase
         if (!CanAccessData(currentUserId, currentRole, userId))
             return Forbid();
 
+        (from, to) = (UtcDates.EnsureUtc(from), UtcDates.EnsureUtc(to));
+
         var events = await _dbContext.WorkEvents
             .AsNoTracking()
             .Where(w => w.UserId == userId && w.Timestamp >= from && w.Timestamp <= to)
@@ -556,9 +569,12 @@ public class ReportsController : ControllerBase
         if (!Roles.IsAdmin(currentRole))
             return Forbid();
 
+        var fromUtc = UtcDates.EnsureUtc(req.From);
+        var toUtc = UtcDates.EnsureUtc(req.To);
+
         var eventsQuery = _dbContext.WorkEvents
             .AsNoTracking()
-            .Where(w => w.Timestamp >= req.From && w.Timestamp <= req.To);
+            .Where(w => w.Timestamp >= fromUtc && w.Timestamp <= toUtc);
 
         if (req.UserIds != null && req.UserIds.Any())
             eventsQuery = eventsQuery.Where(w => req.UserIds.Contains(w.UserId));
@@ -612,7 +628,7 @@ public class ReportsController : ControllerBase
                         {
                             var userName = users.GetValueOrDefault(userGroup.Key, "Неизвестно");
                             var userEvents = userGroup.ToList();
-                            var summary = BuildSummary(userGroup.Key, userEvents, req.From, req.To);
+                            var summary = BuildSummary(userGroup.Key, userEvents, fromUtc, toUtc);
 
                             col.Item().PaddingTop(8).Text(userName).FontSize(13).Bold().FontColor(Colors.Blue.Darken2);
                             col.Item().Text($"  Отработано: {summary.TotalWorkHours} ч | Перерывы: {summary.TotalBreakMinutes} мин | Дней: {summary.Days.Count}").FontSize(10);
@@ -649,7 +665,7 @@ public class ReportsController : ControllerBase
                                         ? "Без проекта"
                                         : projects.GetValueOrDefault(projGroup.Key, "Без проекта");
                                     var projEvents = projGroup.ToList();
-                                    var projSummary = BuildSummary(userGroup.Key, projEvents, req.From, req.To);
+                                    var projSummary = BuildSummary(userGroup.Key, projEvents, fromUtc, toUtc);
 
                                     table.Cell().Padding(3).Text(projectName);
                                     table.Cell().Padding(3).Text(projSummary.TotalWorkMinutes.ToString());

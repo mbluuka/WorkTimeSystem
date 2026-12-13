@@ -1,19 +1,30 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import Login from './components/Login'
 import Dashboard from './components/Dashboard'
 import ManagerView from './components/ManagerView'
 import AdminView from './components/AdminView'
-import { getCurrentUser, isAuthenticated, setToken, setCurrentUser } from './api'
+import { getCurrentUser, isAuthenticated, onUnauthorized, setToken, setCurrentUser } from './api'
 
 export default function App() {
   const [authed, setAuthed] = useState(isAuthenticated())
-  const user = getCurrentUser()
+  const [user, setUser] = useState(getCurrentUser())
 
-  const handleLogin = () => setAuthed(true)
+  // Истёкший/устаревший токен (например, после пересборки сервера) не должен
+  // оставлять пользователя на пустом экране — возвращаем его на форму входа.
+  useEffect(() => onUnauthorized(() => {
+    setUser(null)
+    setAuthed(false)
+  }), [])
+
+  const handleLogin = () => {
+    setUser(getCurrentUser())
+    setAuthed(true)
+  }
 
   const handleLogout = () => {
     setToken('')
     setCurrentUser(null)
+    setUser(null)
     setAuthed(false)
   }
 

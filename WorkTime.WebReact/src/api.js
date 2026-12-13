@@ -35,6 +35,25 @@ export function isAuthenticated() {
   return !!token;
 }
 
+// Подписчики на принудительный выход: при 401 UI должен вернуться на экран входа,
+// иначе остаются пустые списки (например, после пересборки контейнера со старым токеном).
+let unauthorizedHandlers = [];
+
+export function onUnauthorized(handler) {
+  unauthorizedHandlers.push(handler);
+  return () => {
+    unauthorizedHandlers = unauthorizedHandlers.filter((h) => h !== handler);
+  };
+}
+
+function notifyUnauthorized() {
+  unauthorizedHandlers.slice().forEach((h) => {
+    try {
+      h();
+    } catch { /* ignore */ }
+  });
+}
+
 async function request(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -44,6 +63,7 @@ async function request(path, options = {}) {
   if (resp.status === 401) {
     setToken('');
     setCurrentUser(null);
+    notifyUnauthorized();
     throw new Error('Не авторизован');
   }
 
@@ -71,6 +91,7 @@ async function downloadFile(path, filename) {
   if (resp.status === 401) {
     setToken('');
     setCurrentUser(null);
+    notifyUnauthorized();
     throw new Error('Не авторизован');
   }
 
@@ -109,6 +130,7 @@ async function downloadFilePost(path, body, filename) {
   if (resp.status === 401) {
     setToken('');
     setCurrentUser(null);
+    notifyUnauthorized();
     throw new Error('Не авторизован');
   }
 
