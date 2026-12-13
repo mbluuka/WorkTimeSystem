@@ -46,3 +46,9 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Debug/profile манифесты Android нужны для сборки (Flutter генерирует их сам,
+# но без них `flutter build` падает в чистом клоне). Корневой .gitignore
+# игнорирует любые каталоги debug/, поэтому возвращаем их точечно.
+!android/app/src/debug/
+!android/app/src/debug/**

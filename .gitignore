@@ -316,6 +316,10 @@ paket-files/
 __pycache__/
 *.pyc
 
+# Исследовательские отчёты (сгенерированы скриптами _*.py)
+report_orig.docx
+report_enhanced.docx
+
 # Cake - Uncomment if you are using it
 # tools/**
 # !tools/packages.config
