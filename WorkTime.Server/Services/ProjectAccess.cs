@@ -56,8 +56,8 @@ public static class ProjectAccess
 
     /// <summary>
     /// Может ли пользователь учитывать время по задаче: назначенный исполнитель,
-    /// ответственный, руководитель проекта, Admin/Director. Задача без
-    /// исполнителя доступна любому участнику проекта.
+    /// участник задачи, ответственный, руководитель проекта, Admin/Director.
+    /// Задача без исполнителей и участников доступна любому участнику проекта.
     /// </summary>
     public static bool CanTrackTask(ProjectTask task, Project project, Guid userId, string? role)
     {
@@ -67,8 +67,14 @@ public static class ProjectAccess
         if (CanManageTasks(project, userId, role))
             return true;
 
+        if (task.AssigneeId.HasValue && task.AssigneeId.Value == userId)
+            return true;
+
+        if (task.Members.Count > 0)
+            return task.Members.Any(m => m.UserId == userId);
+
         if (task.AssigneeId.HasValue)
-            return task.AssigneeId.Value == userId;
+            return false;
 
         return CanViewProject(project, userId, role);
     }

@@ -295,6 +295,21 @@ namespace WorkTime.Server.Migrations
                     b.ToTable("SyncQueue");
                 });
 
+            modelBuilder.Entity("WorkTime.Server.Models.TaskMember", b =>
+                {
+                    b.Property<Guid>("TaskId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("TaskId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("TaskMembers");
+                });
+
             modelBuilder.Entity("WorkTime.Server.Models.TaskSubtask", b =>
                 {
                     b.Property<Guid>("Id")
@@ -561,6 +576,25 @@ namespace WorkTime.Server.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("WorkTime.Server.Models.TaskMember", b =>
+                {
+                    b.HasOne("WorkTime.Server.Models.ProjectTask", "Task")
+                        .WithMany("Members")
+                        .HasForeignKey("TaskId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("WorkTime.Server.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Task");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("WorkTime.Server.Models.TaskSubtask", b =>
                 {
                     b.HasOne("WorkTime.Server.Models.ProjectTask", "Task")
@@ -646,6 +680,8 @@ namespace WorkTime.Server.Migrations
 
             modelBuilder.Entity("WorkTime.Server.Models.ProjectTask", b =>
                 {
+                    b.Navigation("Members");
+
                     b.Navigation("Subtasks");
                 });
 

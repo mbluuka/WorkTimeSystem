@@ -23,6 +23,7 @@ public class WorkTimeDbContext : DbContext
     public DbSet<SyncQueueEntry> SyncQueue => Set<SyncQueueEntry>();
     public DbSet<ProjectMember> ProjectMembers => Set<ProjectMember>();
     public DbSet<ProjectTask> ProjectTasks => Set<ProjectTask>();
+    public DbSet<TaskMember> TaskMembers => Set<TaskMember>();
     public DbSet<TaskSubtask> TaskSubtasks => Set<TaskSubtask>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -237,6 +238,21 @@ public class WorkTimeDbContext : DbContext
             entity.HasMany(x => x.Subtasks)
                 .WithOne(x => x.Task)
                 .HasForeignKey(x => x.TaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TaskMember>(entity =>
+        {
+            entity.HasKey(x => new { x.TaskId, x.UserId });
+
+            entity.HasOne(x => x.Task)
+                .WithMany(x => x.Members)
+                .HasForeignKey(x => x.TaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

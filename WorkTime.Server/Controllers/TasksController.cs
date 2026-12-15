@@ -56,6 +56,7 @@ public class TasksController : ControllerBase
             .AsNoTracking()
             .Include(t => t.Assignee)
             .Include(t => t.CreatedBy)
+            .Include(t => t.Members).ThenInclude(m => m.User)
             .Include(t => t.Subtasks)
             .Where(t => projectIds.Contains(t.ProjectId))
             .OrderBy(t => t.DueDate)
@@ -70,10 +71,10 @@ public class TasksController : ControllerBase
             var project = projectById[task.ProjectId];
             var canManage = ProjectAccess.CanManageTasks(project, userId, role);
 
-            // Участник видит только назначенные на него задачи и общий пул;
-            // ответственный/руководитель — все задачи проекта.
-            var isMine = task.AssigneeId == userId;
-            var isPool = !task.AssigneeId.HasValue;
+            // Участник видит только задачи, где он исполнитель или участник,
+            // и общий пул; ответственный/руководитель — все задачи проекта.
+            var isMine = IsTaskParticipant(task, userId);
+            var isPool = !task.AssigneeId.HasValue && task.Members.Count == 0;
 
             if (!canManage && !isMine && !isPool)
                 continue;
@@ -113,6 +114,7 @@ public class TasksController : ControllerBase
             .AsNoTracking()
             .Include(t => t.Assignee)
             .Include(t => t.CreatedBy)
+            .Include(t => t.Members).ThenInclude(m => m.User)
             .Include(t => t.Subtasks)
             .Where(t => t.ProjectId == projectId)
             .OrderBy(t => t.DueDate)
@@ -122,10 +124,7 @@ public class TasksController : ControllerBase
         var canManage = ProjectAccess.CanManageTasks(project, userId, role);
 
         var result = tasks
-            .Where(t => canManage ||
-                        t.AssigneeId == userId ||
-                        !t.AssigneeId.HasValue ||
-                        ProjectAccess.CanTrackTask(t, project, userId, role))
+            .Where(t => canManage || ProjectAccess.CanTrackTask(t, project, userId, role))
             .Select(t =>
             {
                 var dto = new ProjectTaskResponse();
@@ -148,6 +147,7 @@ public class TasksController : ControllerBase
             .AsNoTracking()
             .Include(t => t.Assignee)
             .Include(t => t.CreatedBy)
+            .Include(t => t.Members).ThenInclude(m => m.User)
             .Include(t => t.Subtasks)
             .FirstOrDefaultAsync(t => t.Id == id);
 
@@ -213,9 +213,14 @@ public class TasksController : ControllerBase
         if (due <= start)
             return BadRequest(new { message = "Срок задачи должен быть позже даты начала." });
 
-        var assigneeError = await ValidateAssigneeAsync(project, req.AssigneeId);
+        var assigneeError = await ValidateAssigneeAsync(project, req.AssigneeId, userId, role);
         if (assigneeError is not null)
             return BadRequest(new { message = assigneeError });
+
+        var memberIds = NormalizeMemberIds(req.MemberIds, req.AssigneeId);
+        var membersError = await ValidateMembersAsync(project, memberIds, userId, role);
+        if (membersError is not null)
+            return BadRequest(new { message = membersError });
 
         var task = new ProjectTask
         {
@@ -232,13 +237,17 @@ public class TasksController : ControllerBase
             UpdatedAt = DateTime.UtcNow
         };
 
+        task.Members = memberIds.Select(id => new TaskMember { TaskId = task.Id, UserId = id }).ToList();
+
         _dbContext.ProjectTasks.Add(task);
         await _dbContext.SaveChangesAsync();
 
+        var saved = await LoadTaskForResponseAsync(task.Id);
+
         var tracked = new Dictionary<Guid, long>();
         var dto = new ProjectTaskResponse();
-        FillResponse(dto, task, project, tracked, true,
-            ProjectAccess.CanTrackTask(task, project, userId, role));
+        FillResponse(dto, saved, project, tracked, true,
+            ProjectAccess.CanTrackTask(saved, project, userId, role));
 
         return CreatedAtAction(nameof(GetById), new { id = task.Id }, dto);
     }
@@ -252,6 +261,7 @@ public class TasksController : ControllerBase
         var task = await _dbContext.ProjectTasks
             .Include(t => t.Assignee)
             .Include(t => t.CreatedBy)
+            .Include(t => t.Members).ThenInclude(m => m.User)
             .Include(t => t.Subtasks)
             .FirstOrDefaultAsync(t => t.Id == id);
 
@@ -287,7 +297,7 @@ public class TasksController : ControllerBase
             }
             else if (req.AssigneeId.HasValue && req.AssigneeId != task.AssigneeId)
             {
-                var assigneeError = await ValidateAssigneeAsync(project, req.AssigneeId);
+                var assigneeError = await ValidateAssigneeAsync(project, req.AssigneeId, userId, role);
                 if (assigneeError is not null)
                     return BadRequest(new { message = assigneeError });
 
@@ -302,6 +312,24 @@ public class TasksController : ControllerBase
 
             if (task.DueDate <= task.StartDate)
                 return BadRequest(new { message = "Срок задачи должен быть позже даты начала." });
+
+            // null — список участников не трогаем; пустой список — очищаем.
+            if (req.MemberIds is not null)
+            {
+                var memberIds = NormalizeMemberIds(req.MemberIds, task.AssigneeId);
+                var membersError = await ValidateMembersAsync(project, memberIds, userId, role);
+                if (membersError is not null)
+                    return BadRequest(new { message = membersError });
+
+                await SyncMembersAsync(task, memberIds);
+            }
+            else if (task.AssigneeId.HasValue &&
+                     task.Members.All(m => m.UserId != task.AssigneeId.Value))
+            {
+                // Ответственный всегда входит в состав участников задачи.
+                await _dbContext.TaskMembers.AddAsync(
+                    new TaskMember { TaskId = task.Id, UserId = task.AssigneeId.Value });
+            }
         }
 
         if (req.Status.HasValue)
@@ -310,10 +338,12 @@ public class TasksController : ControllerBase
         task.UpdatedAt = DateTime.UtcNow;
         await _dbContext.SaveChangesAsync();
 
+        var saved = await LoadTaskForResponseAsync(task.Id);
+
         var tracked = await GetTrackedMinutesAsync(new List<Guid> { task.Id });
         var dto = new ProjectTaskResponse();
-        FillResponse(dto, task, project, tracked, canManage,
-            ProjectAccess.CanTrackTask(task, project, userId, role));
+        FillResponse(dto, saved, project, tracked, canManage,
+            ProjectAccess.CanTrackTask(saved, project, userId, role));
 
         return Ok(dto);
     }
@@ -390,7 +420,11 @@ public class TasksController : ControllerBase
         if (string.IsNullOrWhiteSpace(req.Title))
             return BadRequest(new { message = "Subtask title is required." });
 
-        var task = await _dbContext.ProjectTasks.FirstOrDefaultAsync(t => t.Id == id);
+        // Members нужны для CanTrackTask: состав участников задачи решает,
+        // кому доступна работа по ней.
+        var task = await _dbContext.ProjectTasks
+            .Include(t => t.Members)
+            .FirstOrDefaultAsync(t => t.Id == id);
         if (task is null)
             return NotFound();
 
@@ -444,7 +478,9 @@ public class TasksController : ControllerBase
         if (subtask is null)
             return NotFound();
 
-        var task = await _dbContext.ProjectTasks.FirstOrDefaultAsync(t => t.Id == id);
+        var task = await _dbContext.ProjectTasks
+            .Include(t => t.Members)
+            .FirstOrDefaultAsync(t => t.Id == id);
         if (task is null)
             return NotFound();
 
@@ -486,7 +522,9 @@ public class TasksController : ControllerBase
         if (subtask is null)
             return NotFound();
 
-        var task = await _dbContext.ProjectTasks.FirstOrDefaultAsync(t => t.Id == id);
+        var task = await _dbContext.ProjectTasks
+            .Include(t => t.Members)
+            .FirstOrDefaultAsync(t => t.Id == id);
         if (task is null)
             return NotFound();
 
@@ -528,7 +566,8 @@ public class TasksController : ControllerBase
             .FirstOrDefaultAsync(p => p.Id == projectId);
     }
 
-    private async Task<string?> ValidateAssigneeAsync(Project project, Guid? assigneeId)
+    private async Task<string?> ValidateAssigneeAsync(
+        Project project, Guid? assigneeId, Guid currentUserId, string currentRole)
     {
         if (!assigneeId.HasValue)
             return null;
@@ -540,12 +579,103 @@ public class TasksController : ControllerBase
         if (project.ManagerId == assigneeId.Value)
             return null;
 
+        // Admin/Director назначают ответственного в любой проект, без привязки к составу.
+        if (Roles.IsAdmin(currentRole))
+            return null;
+
         var isMember = project.Members.Any(m => m.UserId == assigneeId.Value);
         if (!isMember && project.Members.Count > 0)
             return "Исполнитель должен быть участником проекта.";
 
         return null;
     }
+
+    /// <summary>
+    /// Список участников задачи: ответственный всегда входит в него,
+    /// дубликаты убираются.
+    /// </summary>
+    private static List<Guid> NormalizeMemberIds(List<Guid>? memberIds, Guid? assigneeId)
+    {
+        var result = memberIds is null
+            ? new List<Guid>()
+            : memberIds.Where(id => id != Guid.Empty).Distinct().ToList();
+
+        if (assigneeId.HasValue && !result.Contains(assigneeId.Value))
+            result.Add(assigneeId.Value);
+
+        return result;
+    }
+
+    /// <summary>
+    /// Участники задачи должны существовать и быть участниками проекта
+    /// (руководитель проекта тоже может быть исполнителем). Admin/Director
+    /// работают с любым проектом, поэтому их ограничение не касается.
+    /// </summary>
+    private async Task<string?> ValidateMembersAsync(
+        Project project, List<Guid> memberIds, Guid currentUserId, string currentRole)
+    {
+        if (memberIds.Count == 0)
+            return null;
+
+        var found = await _dbContext.Users
+            .AsNoTracking()
+            .Where(u => memberIds.Contains(u.Id))
+            .Select(u => u.Id)
+            .ToListAsync();
+
+        if (found.Count != memberIds.Count)
+            return "Некоторые участники задачи не найдены.";
+
+        if (project.Members.Count == 0)
+            return null;
+
+        if (Roles.IsAdmin(currentRole))
+            return null;
+
+        var allowed = project.Members.Select(m => m.UserId).ToHashSet();
+        allowed.Add(project.ManagerId);
+
+        if (memberIds.Any(id => !allowed.Contains(id)))
+            return "Участники задачи должны быть участниками проекта.";
+
+        return null;
+    }
+
+    /// <summary>Приводит состав участников задачи к переданному списку.</summary>
+    private async Task SyncMembersAsync(ProjectTask task, List<Guid> memberIds)
+    {
+        var current = task.Members.Select(m => m.UserId).ToHashSet();
+
+        var toRemove = task.Members.Where(m => !memberIds.Contains(m.UserId)).ToList();
+        if (toRemove.Count > 0)
+            _dbContext.TaskMembers.RemoveRange(toRemove);
+
+        var toAdd = memberIds
+            .Where(id => !current.Contains(id))
+            .Select(id => new TaskMember { TaskId = task.Id, UserId = id })
+            .ToList();
+
+        if (toAdd.Count > 0)
+            await _dbContext.TaskMembers.AddRangeAsync(toAdd);
+    }
+
+    /// <summary>
+    /// Перечитывает задачу с навигациями для ответа: после изменения состава
+    /// участников tracked-копия рассинхронизирована с БД.
+    /// </summary>
+    private async Task<ProjectTask> LoadTaskForResponseAsync(Guid taskId)
+    {
+        return await _dbContext.ProjectTasks
+            .AsNoTracking()
+            .Include(t => t.Assignee)
+            .Include(t => t.CreatedBy)
+            .Include(t => t.Members).ThenInclude(m => m.User)
+            .Include(t => t.Subtasks)
+            .FirstAsync(t => t.Id == taskId);
+    }
+
+    private static bool IsTaskParticipant(ProjectTask task, Guid userId) =>
+        task.AssigneeId == userId || task.Members.Any(m => m.UserId == userId);
 
     /// <summary>
     /// Суммарное время таймера по задачам: интервалы между StartWork/EndBreak
@@ -621,6 +751,17 @@ public class TasksController : ControllerBase
         dto.TrackedMinutes = tracked.GetValueOrDefault(task.Id);
         dto.SubtaskMinutes = task.Subtasks?.Sum(s => (long)s.MinutesSpent) ?? 0;
         dto.SubtaskCount = task.Subtasks?.Count ?? 0;
+        dto.Members = task.Members
+            .Select(m => new TaskMemberResponse
+            {
+                UserId = m.UserId,
+                FullName = m.User?.FullName,
+                Email = m.User?.Email,
+                IsResponsible = task.AssigneeId == m.UserId
+            })
+            .OrderByDescending(m => m.IsResponsible)
+            .ThenBy(m => m.FullName)
+            .ToList();
         dto.CanManage = canManage;
         dto.CanTrack = canTrack;
     }

@@ -73,7 +73,7 @@ public class ProjectsController : ControllerBase
     }
 
     /// <summary>
-    /// Создание проекта. Доступно руководителю (Manager), Admin и Director.
+    /// Создание проекта. Доступно Admin и Director; Manager и ниже — запрещено.
     /// Создатель становится руководителем проекта.
     /// </summary>
     [HttpPost]
@@ -82,7 +82,7 @@ public class ProjectsController : ControllerBase
         if (!TryGetCurrentUser(out var currentUserId, out var currentRole))
             return Unauthorized();
 
-        if (!Roles.IsManager(currentRole))
+        if (!Roles.IsAdmin(currentRole))
             return Forbid();
 
         if (string.IsNullOrWhiteSpace(req.Name))
@@ -176,8 +176,8 @@ public class ProjectsController : ControllerBase
 
     // ============================================================
     // УЧАСТНИКИ ПРОЕКТА
-    // Руководитель проекта назначает ответственных и рабочих,
-    // ответственный добавляет рабочих.
+    // Составом проекта управляет только ответственный в этом проекте
+    // (Admin/Director — любые проекты).
     // ============================================================
 
     [HttpGet("{id:guid}/members")]
@@ -193,6 +193,13 @@ public class ProjectsController : ControllerBase
         if (!ProjectAccess.CanViewProject(project, currentUserId, currentRole))
             return Forbid();
 
+        // Фронтенд использует canEditRole/canEditMembers, чтобы скрыть управление
+        // ролями и составом у того, кому это не разрешено. Составом проекта
+        // управляет только ответственный в этом проекте (Admin/Director — везде).
+        var isProjectAdmin = Roles.IsAdmin(currentRole);
+        var isResponsible = IsProjectResponsible(project, currentUserId, currentRole);
+        var canEditMembers = isProjectAdmin || isResponsible;
+
         var members = await _dbContext.ProjectMembers
             .AsNoTracking()
             .Where(m => m.ProjectId == id)
@@ -206,7 +213,12 @@ public class ProjectsController : ControllerBase
             })
             .ToListAsync();
 
-        return Ok(members);
+        return Ok(members.Select(m =>
+        {
+            m.CanEditMembers = canEditMembers;
+            m.CanEditRole = isProjectAdmin || (canEditMembers && m.UserId != currentUserId);
+            return m;
+        }));
     }
 
     [HttpPost("{id:guid}/members")]
@@ -216,7 +228,7 @@ public class ProjectsController : ControllerBase
             return Unauthorized();
 
         var project = await LoadProjectAsync(id);
-        if (!await CanAssignMembersAsync(project, currentUserId, currentRole, req.ProjectRole))
+        if (!CanAssignMembers(project, currentUserId, currentRole, req.UserId))
             return Forbid();
 
         var user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == req.UserId);
@@ -253,7 +265,7 @@ public class ProjectsController : ControllerBase
             return Unauthorized();
 
         var project = await LoadProjectAsync(id);
-        if (!await CanAssignMembersAsync(project, currentUserId, currentRole, req.ProjectRole))
+        if (!CanAssignMembers(project, currentUserId, currentRole, userId))
             return Forbid();
 
         var member = await _dbContext.ProjectMembers
@@ -278,22 +290,24 @@ public class ProjectsController : ControllerBase
         if (project is null)
             return NotFound();
 
+        // Собственную проектную роль (и присутствие в проекте) меняет только Admin/Director.
+        if (!Roles.IsAdmin(currentRole) && userId == currentUserId)
+            return Forbid();
+
         var member = await _dbContext.ProjectMembers
             .FirstOrDefaultAsync(m => m.ProjectId == id && m.UserId == userId);
 
         if (member is null)
             return NotFound();
 
-        var isManager = ProjectAccess.IsProjectManager(project, currentUserId, currentRole);
+        // Ответственный удаляет только исполнителей; других ответственных
+        // и руководителей снимает Admin/Director.
+        var canRemove = Roles.IsAdmin(currentRole) ||
+                        (IsProjectResponsible(project, currentUserId, currentRole) &&
+                         member.ProjectRole == ProjectMemberRole.Member);
 
-        // Ответственный может удалять только рабочих, не других ответственных.
-        var isResponsible = ProjectAccess.GetProjectRole(project, currentUserId, currentRole) == "Responsible";
-
-        if (!isManager &&
-            !(isResponsible && member.ProjectRole == ProjectMemberRole.Member))
-        {
+        if (!canRemove)
             return Forbid();
-        }
 
         _dbContext.ProjectMembers.Remove(member);
         await _dbContext.SaveChangesAsync();
@@ -328,24 +342,33 @@ public class ProjectsController : ControllerBase
     }
 
     /// <summary>
-    /// Может ли пользователь назначать участника с указанной проектной ролью.
-    /// Руководитель проекта/Admin/Director — любую роль, ответственный — только Member.
+    /// Может ли пользователь управлять составом проекта и ролями участников.
+    /// Только ответственный в этом проекте; Admin/Director — в любом проекте.
+    /// Собственную роль и своё присутствие в проекте не-админ менять не может.
     /// </summary>
-    private async Task<bool> CanAssignMembersAsync(
-        Project? project, Guid userId, string role, ProjectMemberRole targetRole)
+    private static bool CanAssignMembers(
+        Project? project, Guid userId, string role, Guid? targetUserId = null)
     {
         if (project is null)
             return false;
 
-        if (ProjectAccess.IsProjectManager(project, userId, role))
+        if (Roles.IsAdmin(role))
             return true;
 
-        var currentProjectRole = ProjectAccess.GetProjectRole(project, userId, role);
-        if (currentProjectRole == "Responsible" && targetRole == ProjectMemberRole.Member)
-            return true;
+        // Собственную роль и своё присутствие в проекте меняет только Admin/Director.
+        if (targetUserId.HasValue && targetUserId.Value == userId)
+            return false;
 
-        return false;
+        return IsProjectResponsible(project, userId, role);
     }
+
+    /// <summary>
+    /// Ответственный именно в этом проекте: права ограничены проектом,
+    /// где у пользователя роль Responsible.
+    /// </summary>
+    private static bool IsProjectResponsible(Project project, Guid userId, string role) =>
+        project.Members.Any(m =>
+            m.UserId == userId && m.ProjectRole == ProjectMemberRole.Responsible);
 
     private static ProjectResponse ToResponse(Project project, Guid currentUserId, string currentRole)
     {

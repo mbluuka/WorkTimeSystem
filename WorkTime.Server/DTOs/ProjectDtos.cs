@@ -61,4 +61,10 @@ public class ProjectMemberResponse
     public string? FullName { get; set; }
     public string Role { get; set; } = "Employee";
     public ProjectMemberRole ProjectRole { get; set; } = ProjectMemberRole.Member;
+
+    /// <summary>Может ли текущий пользователь менять роль этого участника.</summary>
+    public bool CanEditRole { get; set; }
+
+    /// <summary>Может ли текущий пользователь управлять составом участников проекта.</summary>
+    public bool CanEditMembers { get; set; }
 }

@@ -40,5 +40,11 @@ public class ProjectTask
 
     public User? CreatedBy { get; set; }
 
+    /// <summary>
+    /// Участники задачи (несколько исполнителей). Пустой список — задача
+    /// доступна всем участникам проекта, как и раньше.
+    /// </summary>
+    public ICollection<TaskMember> Members { get; set; } = new List<TaskMember>();
+
     public ICollection<TaskSubtask> Subtasks { get; set; } = new List<TaskSubtask>();
 }

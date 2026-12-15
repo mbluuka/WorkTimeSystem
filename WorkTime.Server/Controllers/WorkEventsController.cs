@@ -646,6 +646,7 @@ public class WorkEventsController : ControllerBase
             ? new Dictionary<Guid, ProjectTask>()
             : await _dbContext.ProjectTasks
                 .AsNoTracking()
+                .Include(x => x.Members)
                 .Where(x => taskIds.Contains(x.Id))
                 .ToDictionaryAsync(x => x.Id);
 
@@ -1139,6 +1140,7 @@ public class WorkEventsController : ControllerBase
     {
         var task = await _dbContext.ProjectTasks
             .AsNoTracking()
+            .Include(t => t.Members)
             .FirstOrDefaultAsync(t => t.Id == taskId);
 
         if (task is null)

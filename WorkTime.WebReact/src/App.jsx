@@ -32,10 +32,11 @@ export default function App() {
     return <Login onLogin={handleLogin} />
   }
 
-  // Director — суперпользователь: видит и админку, и управление проектами/задачами.
+  // Director — суперпользователь: одна объединённая панель (админка),
+  // включая проекты, задачи и отчёты. ManagerView — только для Manager.
   const isDirector = user.role === 'Director'
   const isAdmin = user.role === 'Admin' || isDirector
-  const isManager = user.role === 'Manager' || isDirector
+  const isManager = user.role === 'Manager'
 
   return (
     <div className="app">

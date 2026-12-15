@@ -224,6 +224,9 @@ export const api = {
   createTask: (data) => request('/api/tasks', { method: 'POST', body: JSON.stringify(data) }),
   updateTask: (id, data) => request(`/api/tasks/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteTask: (id) => request(`/api/tasks/${id}`, { method: 'DELETE' }),
+  // Состав участников задачи: список исполнителей и ответственный.
+  updateTaskMembers: (id, memberIds) =>
+    request(`/api/tasks/${id}`, { method: 'PUT', body: JSON.stringify({ memberIds }) }),
   getSubtasks: (taskId) => request(`/api/tasks/${taskId}/subtasks`),
   addSubtask: (taskId, data) =>
     request(`/api/tasks/${taskId}/subtasks`, { method: 'POST', body: JSON.stringify(data) }),

@@ -8,8 +8,14 @@ public class CreateTaskRequest
     public string Title { get; set; } = string.Empty;
     public string? Description { get; set; }
 
-    /// <summary>Исполнитель. null — задача в общем пуле проекта.</summary>
+    /// <summary>Ответственный задачи. null — задача в общем пуле проекта.</summary>
     public Guid? AssigneeId { get; set; }
+
+    /// <summary>
+    /// Участники задачи (несколько исполнителей). Должны быть участниками
+    /// проекта. Ответственный добавляется в список автоматически.
+    /// </summary>
+    public List<Guid>? MemberIds { get; set; }
 
     /// <summary>Начало срока. Если не задано — текущий момент.</summary>
     public DateTime? StartDate { get; set; }
@@ -27,6 +33,10 @@ public class UpdateTaskRequest
     public string? Description { get; set; }
     public Guid? AssigneeId { get; set; }
     public bool ClearAssignee { get; set; }
+
+    /// <summary>Новый список участников задачи. null — не менять.</summary>
+    public List<Guid>? MemberIds { get; set; }
+
     public ProjectTaskStatus? Status { get; set; }
     public DateTime? StartDate { get; set; }
     public DateTime? DueDate { get; set; }
@@ -57,11 +67,25 @@ public class ProjectTaskResponse
 
     public int SubtaskCount { get; set; }
 
+    /// <summary>Участники задачи (исполнители).</summary>
+    public List<TaskMemberResponse> Members { get; set; } = new();
+
     /// <summary>Может ли текущий пользователь запускать/паузить таймер по задаче.</summary>
     public bool CanTrack { get; set; }
 
     /// <summary>Может ли текущий пользователь изменять/удалять задачу.</summary>
     public bool CanManage { get; set; }
+}
+
+/// <summary>Участник задачи для отображения в интерфейсе.</summary>
+public class TaskMemberResponse
+{
+    public Guid UserId { get; set; }
+    public string? FullName { get; set; }
+    public string? Email { get; set; }
+
+    /// <summary>Является ли участник ответственным по задаче.</summary>
+    public bool IsResponsible { get; set; }
 }
 
 public class CreateSubtaskRequest

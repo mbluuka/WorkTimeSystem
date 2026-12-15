@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { api } from '../api'
+import MultiSelect from './MultiSelect'
 
 // ============================================================
 // Модальное окно
@@ -28,8 +29,20 @@ const ROLES = [
 ]
 
 const PROJECT_ROLES = [
-  { value: 'Member', label: 'Рабочий' },
+  { value: 'Member', label: 'Исполнитель' },
   { value: 'Responsible', label: 'Ответственный' }
+]
+
+function projectRoleLabel(role) {
+  return PROJECT_ROLES.find(r => r.value === role)?.label || role
+}
+
+const TASK_STATUSES = [
+  { value: 'New', label: 'Новая' },
+  { value: 'InProgress', label: 'В работе' },
+  { value: 'Paused', label: 'Пауза' },
+  { value: 'Done', label: 'Выполнена' },
+  { value: 'Cancelled', label: 'Отменена' }
 ]
 
 const TYPE_LABELS = {
@@ -41,6 +54,28 @@ const TYPE_LABELS = {
 
 function isoDate(d) {
   return d.toISOString().slice(0, 10)
+}
+
+function formatDurationShort(minutes) {
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  if (h === 0) return `${m} мин`
+  if (m === 0) return `${h} ч`
+  return `${h} ч ${m} мин`
+}
+
+function statusLabel(status) {
+  return TASK_STATUSES.find(s => s.value === status)?.label || status
+}
+
+function SummaryCard({ value, label, icon }) {
+  return (
+    <div className="summary-card">
+      <div className="summary-icon">{icon}</div>
+      <div className="summary-value">{value}</div>
+      <div className="summary-label">{label}</div>
+    </div>
+  )
 }
 
 export default function AdminView({ user }) {
@@ -64,12 +99,25 @@ export default function AdminView({ user }) {
   // Управление участниками проекта (жёсткая привязка, только Admin)
   const [membersProject, setMembersProject] = useState(null)
   const [members, setMembers] = useState([])
-  const [addMemberId, setAddMemberId] = useState('')
-  const [addMemberRole, setAddMemberRole] = useState('Member')
 
   // Задачи (обзор по проектам)
   const [tasksProjectId, setTasksProjectId] = useState('')
   const [projectTasks, setProjectTasks] = useState([])
+  // Участники выбранного проекта — для назначения ответственного и состава
+  const [taskMembers, setTaskMembers] = useState([])
+  // Задача создаётся сразу с составом: проект, ответственный, участники
+  const [newTask, setNewTask] = useState({
+    projectId: '', title: '', description: '', assigneeId: '', durationDays: 7, memberIds: []
+  })
+  const [creatingTask, setCreatingTask] = useState(false)
+
+  // Сводные отчёты (время по задачам, команда, проекты)
+  const [taskReport, setTaskReport] = useState(null)
+  const [teamReport, setTeamReport] = useState(null)
+  const [teamByProject, setTeamByProject] = useState(null)
+  const [reportFrom, setReportFrom] = useState(() => isoDate(new Date(Date.now() - 7 * 86400000)))
+  const [reportTo, setReportTo] = useState(() => isoDate(new Date()))
+  const [reportLoading, setReportLoading] = useState(false)
 
   // Расширенный PDF-экспорт (только Admin)
   const [showPdf, setShowPdf] = useState(false)
@@ -91,6 +139,20 @@ export default function AdminView({ user }) {
     if (tab === 'history') loadEvents()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, histUserId])
+
+  // При переходе на вкладку «Задачи» сразу показываем задачи первого проекта,
+  // иначе форма создания остаётся без списка исполнителей.
+  useEffect(() => {
+    if (tab === 'tasks' && !tasksProjectId && projects.length > 0)
+      loadProjectTasks(projects[0].id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, projects])
+
+  // Отчёты грузим при переходе на вкладку.
+  useEffect(() => {
+    if (tab === 'reports') loadReports()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab])
 
   async function loadUsers() {
     try { setUsers(await api.getUsers() || []) } catch (e) { setError(e.message) }
@@ -207,8 +269,6 @@ export default function AdminView({ user }) {
 
   async function openMembers(p) {
     setError('')
-    setAddMemberId('')
-    setAddMemberRole('Member')
     setMembersProject(p)
     try {
       setMembers(await api.getProjectMembers(p.id) || [])
@@ -218,15 +278,22 @@ export default function AdminView({ user }) {
   const closeMembers = () => {
     setMembersProject(null)
     setMembers([])
-    setAddMemberId('')
-    setAddMemberRole('Member')
   }
 
-  const handleAddMember = async () => {
-    if (!addMemberId || !membersProject) return
+  // Состав проекта через выпадающий список: новые участники получают роль
+  // «Исполнитель», снятые — удаляются из проекта.
+  const handleMembersSelectionChange = async (selectedIds) => {
+    if (!membersProject) return
+    const currentIds = members.map(m => m.userId)
+    const toAdd = selectedIds.filter(id => !currentIds.includes(id))
+    const toRemove = members.filter(m => !selectedIds.includes(m.userId))
     try {
-      await api.addProjectMember(membersProject.id, addMemberId, addMemberRole)
-      setAddMemberId('')
+      for (const userId of toAdd) {
+        await api.addProjectMember(membersProject.id, userId, 'Member')
+      }
+      for (const m of toRemove) {
+        await api.removeProjectMember(membersProject.id, m.userId)
+      }
       setMembers(await api.getProjectMembers(membersProject.id) || [])
       await loadProjects()
     } catch (err) { setError(err.message) }
@@ -242,10 +309,76 @@ export default function AdminView({ user }) {
 
   async function loadProjectTasks(projectId) {
     setTasksProjectId(projectId)
-    if (!projectId) { setProjectTasks([]); return }
+    if (!projectId) { setProjectTasks([]); setTaskMembers([]); return }
     try {
-      setProjectTasks(await api.getProjectTasks(projectId) || [])
-    } catch (err) { setError(err.message); setProjectTasks([]) }
+      const [tasks, members] = await Promise.all([
+        api.getProjectTasks(projectId),
+        api.getProjectMembers(projectId)
+      ])
+      setProjectTasks(tasks || [])
+      setTaskMembers(members || [])
+    } catch (err) { setError(err.message); setProjectTasks([]); setTaskMembers([]) }
+  }
+
+  // Переход со вкладки «Проекты» к задачам конкретного проекта.
+  function openProjectTasks(project) {
+    setNewTask(prev => ({ ...prev, projectId: project.id, assigneeId: '', memberIds: [] }))
+    loadProjectTasks(project.id)
+    setTab('tasks')
+  }
+
+  // Директор создаёт задачу в любом проекте: проект выбирается в форме,
+  // ответственный и участники — в мультивыборе (себя добавить тоже можно).
+  async function handleCreateTask(e) {
+    e.preventDefault()
+    if (!newTask.projectId) { setError('Сначала выберите проект'); return }
+    setError('')
+    setCreatingTask(true)
+    try {
+      const memberIds = newTask.assigneeId && !newTask.memberIds.includes(newTask.assigneeId)
+        ? [...newTask.memberIds, newTask.assigneeId]
+        : newTask.memberIds
+
+      await api.createTask({
+        projectId: newTask.projectId,
+        title: newTask.title,
+        description: newTask.description,
+        assigneeId: newTask.assigneeId || null,
+        memberIds,
+        durationDays: Number(newTask.durationDays) || null
+      })
+      setNewTask({ title: '', description: '', assigneeId: '', durationDays: 7, memberIds: [] })
+      await loadProjectTasks(newTask.projectId)
+      await loadProjects()
+    } catch (err) { setError(err.message) }
+    finally { setCreatingTask(false) }
+  }
+
+  async function handleTaskStatus(task, status) {
+    try {
+      await api.updateTask(task.id, { status })
+      await loadProjectTasks(tasksProjectId)
+    } catch (err) { setError(err.message) }
+  }
+
+  async function loadReports() {
+    setReportLoading(true)
+    try {
+      const fromIso = new Date(`${reportFrom}T00:00:00`).toISOString()
+      const toIso = new Date(`${reportTo}T23:59:59`).toISOString()
+
+      const [team, byProject, byTask] = await Promise.all([
+        api.getTeamReport(fromIso, toIso).catch(() => null),
+        api.getTeamReportByProject(fromIso, toIso).catch(() => null),
+        api.getTaskReport(fromIso, toIso).catch(() => null)
+      ])
+
+      setTeamReport(team)
+      setTeamByProject(byProject)
+      setTaskReport(byTask)
+    } finally {
+      setReportLoading(false)
+    }
   }
 
   const handleRemoveMember = async (userId) => {
@@ -265,6 +398,22 @@ export default function AdminView({ user }) {
       return d && d >= histFrom && d <= histTo
     })
     .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+
+  // Кандидаты в участники проекта: все сотрудники.
+  const adminMemberOptions = users.map(u => ({ userId: u.id, label: u.fullName || u.email }))
+
+  // Исполнители для формы задачи: участники выбранного проекта + руководитель.
+  const selectedProject = projects.find(p => p.id === tasksProjectId)
+  const taskAssigneeOptions = [
+    ...taskMembers.map(m => ({
+      userId: m.userId,
+      label: m.fullName || m.email,
+      isManager: m.userId === selectedProject?.managerId
+    })),
+    ...(selectedProject?.managerId && !taskMembers.some(m => m.userId === selectedProject.managerId)
+      ? [{ userId: selectedProject.managerId, label: selectedProject.managerName || 'Руководитель', isManager: true }]
+      : [])
+  ]
 
   // ---------- PDF-экспорт (Admin) ----------
 
@@ -293,6 +442,7 @@ export default function AdminView({ user }) {
         <button className={`tab ${tab === 'users' ? 'active' : ''}`} onClick={() => setTab('users')}>Пользователи</button>
         <button className={`tab ${tab === 'projects' ? 'active' : ''}`} onClick={() => setTab('projects')}>Проекты</button>
         <button className={`tab ${tab === 'tasks' ? 'active' : ''}`} onClick={() => setTab('tasks')}>Задачи</button>
+        <button className={`tab ${tab === 'reports' ? 'active' : ''}`} onClick={() => setTab('reports')}>Отчёты</button>
         <button className={`tab ${tab === 'history' ? 'active' : ''}`} onClick={() => setTab('history')}>Записи</button>
         <button className={`tab ${tab === 'audit' ? 'active' : ''}`} onClick={() => setTab('audit')}>Аудит</button>
       </div>
@@ -380,20 +530,30 @@ export default function AdminView({ user }) {
                 <tr>
                   <th>Название</th>
                   <th>Описание</th>
+                  <th>Руководитель</th>
                   <th>Участников</th>
+                  <th>Задач</th>
                   <th>Создан</th>
                   <th>Действия</th>
                 </tr>
               </thead>
               <tbody>
+                {projects.length === 0 && (
+                  <tr><td colSpan="7" className="empty">Проектов пока нет</td></tr>
+                )}
                 {projects.map(p => (
                   <tr key={p.id}>
-                    <td>{p.name}</td>
+                    <td>
+                      <b>{p.name}</b>
+                    </td>
                     <td>{p.description || '—'}</td>
-                    <td>{p.memberCount ?? '—'}</td>
+                    <td>{p.managerName || '—'}</td>
+                    <td>{p.memberCount ?? 0}</td>
+                    <td>{p.taskCount ?? 0}</td>
                     <td>{new Date(p.createdAt).toLocaleDateString('ru-RU')}</td>
                     <td>
                       <button className="btn btn-small" onClick={() => openMembers(p)}>Участники</button>
+                      <button className="btn btn-small" onClick={() => openProjectTasks(p)}>Задачи</button>
                       <button className="btn btn-small" onClick={() => startEditProject(p)}>Редактировать</button>
                       <button className="btn btn-small btn-danger" onClick={() => askDeleteProject(p)}>Удалить</button>
                     </td>
@@ -407,23 +567,89 @@ export default function AdminView({ user }) {
       {tab === 'tasks' && (
         <div className="card">
           <h2>Задачи проектов</h2>
-          <div className="inline-form" style={{ marginBottom: 12 }}>
-            <label>
-              Проект:
-              <select value={tasksProjectId} onChange={e => loadProjectTasks(e.target.value)}>
-                <option value="">Выберите проект</option>
-                {projects.map(p => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
+
+          <form className="edit-form" onSubmit={handleCreateTask} style={{ marginBottom: 16 }}>
+            <div className="inline-form">
+              <label>
+                Проект:
+                <select
+                  value={newTask.projectId}
+                  required
+                  onChange={e => {
+                    const projectId = e.target.value
+                    setNewTask(prev => ({ ...prev, projectId, assigneeId: '', memberIds: [] }))
+                    loadProjectTasks(projectId)
+                  }}
+                >
+                  <option value="">Выберите проект</option>
+                  {projects.map(p => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </label>
+              <input
+                type="text" placeholder="Название задачи" required
+                value={newTask.title}
+                onChange={e => setNewTask({ ...newTask, title: e.target.value })}
+              />
+              <input
+                type="text" placeholder="Описание"
+                value={newTask.description}
+                onChange={e => setNewTask({ ...newTask, description: e.target.value })}
+              />
+              <label>
+                Срок, дней:
+                <input
+                  type="number" min="1" step="1" style={{ width: 80 }}
+                  value={newTask.durationDays}
+                  onChange={e => setNewTask({ ...newTask, durationDays: e.target.value })}
+                />
+              </label>
+            </div>
+
+            <div className="form-group">
+              <label>Ответственный</label>
+              <select
+                value={newTask.assigneeId}
+                onChange={e => setNewTask(prev => {
+                  const assigneeId = e.target.value
+                  const memberIds = assigneeId && !prev.memberIds.includes(assigneeId)
+                    ? [...prev.memberIds, assigneeId]
+                    : prev.memberIds
+                  return { ...prev, assigneeId, memberIds }
+                })}
+              >
+                <option value="">Без ответственного</option>
+                {taskAssigneeOptions.map(m => (
+                  <option key={m.userId} value={m.userId}>{m.label}</option>
                 ))}
               </select>
-            </label>
-          </div>
+            </div>
+
+            <div className="form-group">
+              <label>Участники (можно выбрать несколько, в том числе себя):</label>
+              <MultiSelect
+                options={taskAssigneeOptions}
+                selected={newTask.memberIds}
+                onChange={ids => setNewTask(prev => ({ ...prev, memberIds: ids }))}
+                currentUserId={user?.id}
+                lockedIds={newTask.assigneeId ? [newTask.assigneeId] : []}
+                lockedHint="ответственный"
+                emptyHint="В проекте нет участников — задача будет доступна всем сотрудникам проекта."
+              />
+            </div>
+
+            <button type="submit" className="btn btn-primary" disabled={creatingTask}>
+              Создать задачу
+            </button>
+          </form>
 
           <table className="table">
             <thead>
               <tr>
                 <th>Задача</th>
-                <th>Исполнитель</th>
+                <th>Ответственный</th>
+                <th>Участники</th>
                 <th>Срок</th>
                 <th>Статус</th>
                 <th>Время</th>
@@ -432,7 +658,7 @@ export default function AdminView({ user }) {
             </thead>
             <tbody>
               {projectTasks.length === 0 && (
-                <tr><td colSpan="6" className="empty">Задач нет или проект не выбран</td></tr>
+                <tr><td colSpan="7" className="empty">Задач нет или проект не выбран</td></tr>
               )}
               {projectTasks.map(t => (
                 <tr key={t.id}>
@@ -442,9 +668,20 @@ export default function AdminView({ user }) {
                   </td>
                   <td>{t.assigneeName || 'Общий пул'}</td>
                   <td>
+                    {t.members?.length
+                      ? t.members.map(m => m.fullName || m.email).join(', ')
+                      : <span className="project-desc">общий пул</span>}
+                  </td>
+                  <td>
                     {new Date(t.startDate).toLocaleDateString('ru-RU')} — {new Date(t.dueDate).toLocaleDateString('ru-RU')}
                   </td>
-                  <td><span className="type-badge">{t.status}</span></td>
+                  <td>
+                    <select value={t.status} onChange={e => handleTaskStatus(t, e.target.value)}>
+                      {TASK_STATUSES.map(s => (
+                        <option key={s.value} value={s.value}>{s.label}</option>
+                      ))}
+                    </select>
+                  </td>
                   <td>{Math.round((t.trackedMinutes || 0) / 60 * 10) / 10} ч</td>
                   <td>{t.subtaskCount}</td>
                 </tr>
@@ -452,6 +689,102 @@ export default function AdminView({ user }) {
             </tbody>
           </table>
         </div>
+      )}
+
+      {tab === 'reports' && (
+        <>
+          <div className="card">
+            <div className="card-header">
+              <h2>Отчёты</h2>
+              <div className="report-controls">
+                <label>С: <input type="date" value={reportFrom} onChange={e => setReportFrom(e.target.value)} /></label>
+                <label>По: <input type="date" value={reportTo} onChange={e => setReportTo(e.target.value)} /></label>
+                <button className="btn btn-primary" onClick={loadReports} disabled={reportLoading}>
+                  {reportLoading ? 'Загрузка...' : 'Сформировать'}
+                </button>
+              </div>
+            </div>
+
+            {taskReport && (
+              <>
+                <h3>Время по задачам</h3>
+                <div className="summary-grid">
+                  <SummaryCard value={formatDurationShort(taskReport.totalTrackedMinutes || 0)} label="Таймер" icon="⏱" />
+                  <SummaryCard value={formatDurationShort(taskReport.totalSubtaskMinutes || 0)} label="Подзадачи" icon="📝" />
+                  <SummaryCard value={taskReport.tasks?.length || 0} label="Задач" icon="📋" />
+                </div>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Задача</th>
+                      <th>Проект</th>
+                      <th>Исполнитель</th>
+                      <th>Таймер</th>
+                      <th>Подзадачи</th>
+                      <th>Статус</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {taskReport.tasks?.length === 0 && (
+                      <tr><td colSpan="6" className="empty">Нет данных за выбранный период</td></tr>
+                    )}
+                    {taskReport.tasks?.map(t => (
+                      <tr key={t.taskId}>
+                        <td>{t.title}</td>
+                        <td>{t.projectName || '—'}</td>
+                        <td>{t.assigneeName || 'Общий пул'}</td>
+                        <td>{formatDurationShort(t.trackedMinutes || 0)}</td>
+                        <td>{formatDurationShort(t.subtaskMinutes || 0)}</td>
+                        <td>{statusLabel(t.status)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )}
+          </div>
+
+          {teamReport && (
+            <div className="card">
+              <h2>Сводка по команде</h2>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Сотрудник</th>
+                    <th>Часов</th>
+                    <th>Перерывов (мин)</th>
+                    <th>Дней</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {teamReport.employees?.map(emp => (
+                    <tr key={emp.userId}>
+                      <td>{emp.userName}</td>
+                      <td>{formatDurationShort(emp.totalWorkMinutes)}</td>
+                      <td>{emp.totalBreakMinutes}</td>
+                      <td>{emp.daysWorked}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {teamByProject && teamByProject.projects?.length > 0 && (
+            <div className="card">
+              <h2>По проектам</h2>
+              {teamByProject.projects.map(proj => (
+                <div key={proj.projectId} className="project-summary">
+                  <h3>{proj.projectName}</h3>
+                  <div className="summary-grid">
+                    <SummaryCard value={formatDurationShort(proj.totalWorkMinutes)} label="Часов" icon="⏱" />
+                    <SummaryCard value={`${proj.employeeCount}`} label="Сотрудников" icon="👥" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
       )}
 
       {tab === 'audit' && (
@@ -626,35 +959,38 @@ export default function AdminView({ user }) {
       <Modal isOpen={!!membersProject} onClose={closeMembers} title={`Участники: ${membersProject?.name || ''}`}>
         {membersProject && (
           <div>
-            <div className="inline-form" style={{ marginBottom: 12 }}>
-              <select value={addMemberId} onChange={e => setAddMemberId(e.target.value)}>
-                <option value="">Выберите пользователя</option>
-                {users.map(u => <option key={u.id} value={u.id}>{u.fullName || u.email}</option>)}
-              </select>
-              <select value={addMemberRole} onChange={e => setAddMemberRole(e.target.value)}>
-                {PROJECT_ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
-              </select>
-              <button className="btn btn-small btn-primary" onClick={handleAddMember} disabled={!addMemberId}>Добавить</button>
+            <div className="form-group">
+              <label>Состав участников:</label>
+              <MultiSelect
+                options={adminMemberOptions}
+                selected={members.map(m => m.userId)}
+                onChange={handleMembersSelectionChange}
+                currentUserId={user?.id}
+                emptyHint="Все пользователи уже добавлены в проект."
+              />
             </div>
 
             <table className="table">
               <thead>
-                <tr><th>ФИО</th><th>Email</th><th>Роль в системе</th><th>Роль в проекте</th><th></th></tr>
+                <tr><th>ФИО</th><th>Роль в системе</th><th>Роль в проекте</th><th></th></tr>
               </thead>
               <tbody>
-                {members.length === 0 && <tr><td colSpan="5" className="empty">Нет участников</td></tr>}
+                {members.length === 0 && <tr><td colSpan="4" className="empty">Нет участников</td></tr>}
                 {members.map(m => (
                   <tr key={m.userId}>
-                    <td>{m.fullName || '—'}</td>
-                    <td>{m.email}</td>
+                    <td>{m.fullName || m.email}</td>
                     <td>{m.role}</td>
                     <td>
-                      <select
-                        value={m.projectRole || 'Member'}
-                        onChange={e => handleChangeMemberRole(m, e.target.value)}
-                      >
-                        {PROJECT_ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
-                      </select>
+                      {m.canEditRole === false ? (
+                        <span className="role-badge">{projectRoleLabel(m.projectRole)}</span>
+                      ) : (
+                        <select
+                          value={m.projectRole || 'Member'}
+                          onChange={e => handleChangeMemberRole(m, e.target.value)}
+                        >
+                          {PROJECT_ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+                        </select>
+                      )}
                     </td>
                     <td><button className="btn btn-small btn-danger" onClick={() => handleRemoveMember(m.userId)}>✕</button></td>
                   </tr>

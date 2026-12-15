@@ -254,6 +254,50 @@ public class UserAndProjectControllerTests
         Assert.Null(await ctx.Projects.FindAsync(project.Id));
     }
 
+    // ============================================================
+    // POST /api/projects — создание доступно только Admin/Director
+    // ============================================================
+
+    [Fact]
+    public async Task CreateProject_ByManager_IsForbidden()
+    {
+        var ctx = CreateInMemoryDb("projects_create_manager");
+        var manager = MakeUser("mgr@t.local", "Manager");
+
+        await ctx.Users.AddAsync(manager);
+        await ctx.SaveChangesAsync();
+
+        var controller = new ProjectsController(ctx, NullLogger<ProjectsController>.Instance);
+        Auth(controller, manager.Id, "Manager");
+
+        var result = await controller.Create(
+            new CreateProjectRequest { Name = "Проект менеджера" });
+
+        Assert.IsType<ForbidResult>(result.Result);
+        Assert.Empty(await ctx.Projects.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateProject_ByDirector_Succeeds()
+    {
+        var ctx = CreateInMemoryDb("projects_create_director");
+        var director = MakeUser("dir@t.local", "Director");
+
+        await ctx.Users.AddAsync(director);
+        await ctx.SaveChangesAsync();
+
+        var controller = new ProjectsController(ctx, NullLogger<ProjectsController>.Instance);
+        Auth(controller, director.Id, "Director");
+
+        var result = await controller.Create(
+            new CreateProjectRequest { Name = "Новый проект", Description = "От директора" });
+
+        var created = Assert.IsType<CreatedAtActionResult>(result.Result);
+        var dto = Assert.IsType<ProjectResponse>(created.Value);
+        Assert.Equal(director.Id, dto.ManagerId);
+        Assert.Single(await ctx.Projects.ToListAsync());
+    }
+
     [Fact]
     public async Task UpdateProject_RenamesProject()
     {
