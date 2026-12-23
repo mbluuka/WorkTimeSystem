@@ -10,10 +10,11 @@ import 'services/sync_service.dart';
 import 'storage/local_event_store.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
+import 'screens/shared_web_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const WorkTimeApp());
+  runApp(const SharedClientApp(legacyClient: WorkTimeApp()));
 }
 
 /// Корневой виджет мобильного клиента (FR19).
@@ -73,11 +74,12 @@ class _WorkTimeAppState extends State<WorkTimeApp> {
     _watcher.start();
   }
 
-  void _logout() {
-    _watcher.stop();
+  Future<void> _logout() async {
+    await _watcher.stop();
+    await _sync.waitForIdle();
     _api.setToken(null);
-    _identity.clearSession();
-    setState(() => _loggedIn = false);
+    await _identity.clearSession();
+    if (mounted) setState(() => _loggedIn = false);
   }
 
   @override
@@ -90,23 +92,21 @@ class _WorkTimeAppState extends State<WorkTimeApp> {
         useMaterial3: true,
       ),
       home: !_ready
-          ? const Scaffold(
-              body: Center(child: CircularProgressIndicator()),
-            )
+          ? const Scaffold(body: Center(child: CircularProgressIndicator()))
           : _loggedIn
-              ? HomeScreen(
-                  api: _api,
-                  store: _store,
-                  identity: _identity,
-                  sync: _sync,
-                  watcher: _watcher,
-                  onLogout: _logout,
-                )
-              : LoginScreen(
-                  api: _api,
-                  identity: _identity,
-                  onLoggedIn: _onLoggedIn,
-                ),
+          ? HomeScreen(
+              api: _api,
+              store: _store,
+              identity: _identity,
+              sync: _sync,
+              watcher: _watcher,
+              onLogout: _logout,
+            )
+          : LoginScreen(
+              api: _api,
+              identity: _identity,
+              onLoggedIn: _onLoggedIn,
+            ),
     );
   }
 

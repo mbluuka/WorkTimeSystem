@@ -53,9 +53,11 @@ class LocalEventStore {
 
     // Очередь выбирается по статусу в хронологическом порядке.
     await db.execute(
-        'CREATE INDEX IX_WorkEvents_SyncStatus ON WorkEvents (SyncStatus)');
+      'CREATE INDEX IX_WorkEvents_SyncStatus ON WorkEvents (SyncStatus)',
+    );
     await db.execute(
-        'CREATE INDEX IX_WorkEvents_Timestamp ON WorkEvents (Timestamp)');
+      'CREATE INDEX IX_WorkEvents_Timestamp ON WorkEvents (Timestamp)',
+    );
   }
 
   /// Миграция версий 1→2→3.
@@ -68,7 +70,8 @@ class LocalEventStore {
       final names = cols.map((c) => c['name'] as String).toSet();
       if (!names.contains('DeviceSeq')) {
         await db.execute(
-            'ALTER TABLE WorkEvents ADD COLUMN DeviceSeq INTEGER NOT NULL DEFAULT 0');
+          'ALTER TABLE WorkEvents ADD COLUMN DeviceSeq INTEGER NOT NULL DEFAULT 0',
+        );
       }
       if (!names.contains('ProjectId')) {
         await db.execute('ALTER TABLE WorkEvents ADD COLUMN ProjectId TEXT');
@@ -90,7 +93,9 @@ class LocalEventStore {
   /// были созданы офлайн (см. ServerOrder на сервере).
   Future<int> nextDeviceSeq() async {
     final db = await database;
-    final rows = await db.rawQuery('SELECT MAX(DeviceSeq) AS m FROM WorkEvents');
+    final rows = await db.rawQuery(
+      'SELECT MAX(DeviceSeq) AS m FROM WorkEvents',
+    );
     final max = (rows.first['m'] as int?) ?? 0;
     return max + 1;
   }
@@ -99,8 +104,11 @@ class LocalEventStore {
   /// это клиентская часть идемпотентности.
   Future<void> add(WorkEvent event) async {
     final db = await database;
-    await db.insert('WorkEvents', event.toDbMap(),
-        conflictAlgorithm: ConflictAlgorithm.ignore);
+    await db.insert(
+      'WorkEvents',
+      event.toDbMap(),
+      conflictAlgorithm: ConflictAlgorithm.ignore,
+    );
   }
 
   /// Вставляет запись, возвращая true, если строка реально добавлена.
@@ -109,18 +117,22 @@ class LocalEventStore {
   /// записей и не перезаписать локальную версию с её deviceSeq.
   Future<bool> insertIfAbsent(WorkEvent event) async {
     final db = await database;
-    final rows = await db.insert('WorkEvents', event.toDbMap(),
-        conflictAlgorithm: ConflictAlgorithm.ignore);
+    final rows = await db.insert(
+      'WorkEvents',
+      event.toDbMap(),
+      conflictAlgorithm: ConflictAlgorithm.ignore,
+    );
     return rows > 0;
   }
 
   /// Создаёт событие указанного типа «сейчас» и возвращает его.
-  Future<WorkEvent> record(
-      {required String userId,
-      required String deviceId,
-      required WorkEventType type,
-      String? projectId,
-      String? taskId}) async {
+  Future<WorkEvent> record({
+    required String userId,
+    required String deviceId,
+    required WorkEventType type,
+    String? projectId,
+    String? taskId,
+  }) async {
     final now = DateTime.now().toUtc();
     final seq = await nextDeviceSeq();
     final event = WorkEvent(
@@ -139,37 +151,85 @@ class LocalEventStore {
   }
 
   /// Неотправленные записи в порядке их создания на устройстве.
-  Future<List<WorkEvent>> pending() async {
+  Future<List<WorkEvent>> pending({String? userId}) async {
     final db = await database;
-    final rows = await db.query('WorkEvents',
-        where: 'SyncStatus = ?',
-        whereArgs: [SyncStatus.pending.dbValue],
-        orderBy: 'Timestamp ASC');
+    final rows = await db.query(
+      'WorkEvents',
+      where: userId == null
+          ? 'SyncStatus = ?'
+          : 'SyncStatus = ? AND UserId = ?',
+      whereArgs: [SyncStatus.pending.dbValue, ?userId],
+      orderBy: 'Timestamp ASC',
+    );
     return rows.map(WorkEvent.fromDbMap).toList();
   }
 
   /// Все записи: история своих временных записей (FR6).
-  Future<List<WorkEvent>> all({int limit = 200}) async {
+  Future<List<WorkEvent>> all({int limit = 200, String? userId}) async {
     final db = await database;
-    final rows = await db.query('WorkEvents',
-        orderBy: 'Timestamp DESC', limit: limit);
+    final rows = await db.query(
+      'WorkEvents',
+      where: userId == null ? null : 'UserId = ?',
+      whereArgs: userId == null ? null : [userId],
+      orderBy: 'Timestamp DESC',
+      limit: limit,
+    );
     return rows.map(WorkEvent.fromDbMap).toList();
   }
 
-  Future<int> countPending() async {
+  Future<int> countPending({String? userId}) async {
     final db = await database;
     final rows = await db.rawQuery(
-        'SELECT COUNT(*) AS c FROM WorkEvents WHERE SyncStatus = ?',
-        [SyncStatus.pending.dbValue]);
+      userId == null
+          ? 'SELECT COUNT(*) AS c FROM WorkEvents WHERE SyncStatus = ?'
+          : 'SELECT COUNT(*) AS c FROM WorkEvents WHERE SyncStatus = ? AND UserId = ?',
+      [SyncStatus.pending.dbValue, ?userId],
+    );
     return (rows.first['c'] as int?) ?? 0;
+  }
+
+  /// A complete server snapshot also applies corrections and deletions made
+  /// on another device, while retaining every unsent local event.
+  Future<int> replaceSynced(String userId, List<WorkEvent> events) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final oldRows = await txn.query(
+        'WorkEvents',
+        where: 'UserId = ? AND SyncStatus = ?',
+        whereArgs: [userId, SyncStatus.synced.dbValue],
+      );
+      final old = {for (final row in oldRows) row['Id']: row};
+      await txn.delete(
+        'WorkEvents',
+        where: 'UserId = ? AND SyncStatus = ?',
+        whereArgs: [userId, SyncStatus.synced.dbValue],
+      );
+      var added = 0;
+      for (final event in events.where((event) => event.userId == userId)) {
+        final data = event.toDbMap();
+        data['DeviceSeq'] = old[event.id]?['DeviceSeq'] ?? 0;
+        await txn.insert(
+          'WorkEvents',
+          data,
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+        if (!old.containsKey(event.id)) added++;
+      }
+      return added;
+    });
   }
 
   Future<void> markSynced(String id, DateTime syncedAt) async {
     final db = await database;
-    await db.update('WorkEvents', {
-      'SyncStatus': SyncStatus.synced.dbValue,
-      'SyncedAt': syncedAt.toUtc().toIso8601String(),
-    }, where: 'Id = ?', whereArgs: [id]);
+    await db.update(
+      'WorkEvents',
+      {
+        'SyncStatus': SyncStatus.synced.dbValue,
+        'SyncedAt': syncedAt.toUtc().toIso8601String(),
+      },
+      where: 'Id = ?',
+      whereArgs: [id],
+    );
   }
 
   /// Удаляет локальную запись (FR7: удаление записи).
@@ -185,11 +245,16 @@ class LocalEventStore {
   /// а не клиент.
   Future<void> updateTimestamp(String id, DateTime newTimestamp) async {
     final db = await database;
-    await db.update('WorkEvents', {
-      'Timestamp': newTimestamp.toUtc().toIso8601String(),
-      'SyncStatus': SyncStatus.pending.dbValue,
-      'SyncedAt': null,
-    }, where: 'Id = ?', whereArgs: [id]);
+    await db.update(
+      'WorkEvents',
+      {
+        'Timestamp': newTimestamp.toUtc().toIso8601String(),
+        'SyncStatus': SyncStatus.pending.dbValue,
+        'SyncedAt': null,
+      },
+      where: 'Id = ?',
+      whereArgs: [id],
+    );
   }
 
   /// Сводка за период: рабочие минуты, минуты перерыва, количество дней (FR8).
@@ -197,15 +262,24 @@ class LocalEventStore {
   /// Считается по парам StartWork→EndWork и StartBreak→EndBreak в
   /// хронологическом порядке. Непарные события (например, начало дня без
   /// конца) в сумму не входят, но день при этом засчитывается.
-  Future<WorkSummary> summarize(DateTime from, DateTime to) async {
+  Future<WorkSummary> summarize(
+    DateTime from,
+    DateTime to, {
+    String? userId,
+  }) async {
     final db = await database;
-    final rows = await db.query('WorkEvents',
-        where: 'Timestamp >= ? AND Timestamp <= ?',
-        whereArgs: [
-          from.toUtc().toIso8601String(),
-          to.toUtc().toIso8601String(),
-        ],
-        orderBy: 'Timestamp ASC');
+    final rows = await db.query(
+      'WorkEvents',
+      where: userId == null
+          ? 'Timestamp >= ? AND Timestamp <= ?'
+          : 'Timestamp >= ? AND Timestamp <= ? AND UserId = ?',
+      whereArgs: [
+        from.toUtc().toIso8601String(),
+        to.toUtc().toIso8601String(),
+        ?userId,
+      ],
+      orderBy: 'Timestamp ASC',
+    );
 
     final events = rows.map(WorkEvent.fromDbMap).toList();
 
@@ -225,13 +299,22 @@ class LocalEventStore {
             workMinutes += e.timestamp.difference(workStart).inMinutes;
             workStart = null;
           }
+          if (breakStart != null) {
+            breakMinutes += e.timestamp.difference(breakStart).inMinutes;
+            breakStart = null;
+          }
         case WorkEventType.startBreak:
+          if (workStart != null) {
+            workMinutes += e.timestamp.difference(workStart).inMinutes;
+            workStart = null;
+          }
           breakStart = e.timestamp;
         case WorkEventType.endBreak:
           if (breakStart != null) {
             breakMinutes += e.timestamp.difference(breakStart).inMinutes;
             breakStart = null;
           }
+          workStart = e.timestamp;
       }
     }
 

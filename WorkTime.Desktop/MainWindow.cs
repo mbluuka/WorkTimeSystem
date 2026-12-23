@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -55,9 +55,13 @@ public class MainWindow : Window
     /// запросы к серверу.
     /// </summary>
     private bool _syncing;
+    private bool _actionInProgress;
+    private bool _restoringSelection;
+    private bool _online;
+    private List<LocalWorkEvent>? _serverEvents;
 
     private Guid _userId;
-    private readonly Guid _deviceId = DesktopPaths.GetOrCreateDeviceId();
+    private Guid _deviceId;
     private string _role = "Employee";
     private List<ProjectInfo> _projects = new();
 
@@ -101,9 +105,9 @@ public class MainWindow : Window
         _api = new DesktopApiClient(DefaultServerUrl);
 
         Title = "WorkTime — учёт рабочего времени";
-        Width = 520;
-        Height = 680;
-        MinWidth = 420;
+        Width = 860;
+        Height = 820;
+        MinWidth = 600;
         MinHeight = 520;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
@@ -212,6 +216,31 @@ public class MainWindow : Window
         header.Children.Add(_userText);
         header.Children.Add(logout);
         _workPanel.Children.Add(header);
+        var workspace = new Button { Content = "История, отчёты, проекты и управление", HorizontalAlignment = HorizontalAlignment.Stretch };
+        workspace.Click += async (_, _) =>
+        {
+            await new WorkspaceWindow(_api, _userId, _role).ShowDialog(this);
+            try
+            {
+                var projects = await _api.GetProjectsAsync();
+                var selectedProject = SelectedProjectId();
+                _projects = projects;
+                _restoringSelection = true;
+                try
+                {
+                    RebuildProjectBox();
+                    if (selectedProject is Guid id)
+                        _projectBox.SelectedItem = _projectBox.Items.OfType<ComboBoxItem>().FirstOrDefault(item => item.Tag is Guid tag && tag == id);
+                }
+                finally { _restoringSelection = false; }
+            }
+            catch (Exception ex)
+            {
+                _syncText.Text = "Не удалось обновить проекты: " + ex.Message;
+            }
+            await TrySyncAsync(auto: false);
+        };
+        _workPanel.Children.Add(workspace);
 
         _statusText = new TextBlock
         {
@@ -236,7 +265,7 @@ public class MainWindow : Window
 
         _workPanel.Children.Add(Label("Задача"));
         _taskBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        _taskBox.SelectionChanged += (_, _) => _ = RefreshAsync();
+        _taskBox.SelectionChanged += (_, _) => { if (!_restoringSelection) _ = RefreshAsync(); };
         _workPanel.Children.Add(_taskBox);
 
         _taskHint = new TextBlock
@@ -300,7 +329,7 @@ public class MainWindow : Window
         _workPanel.Children.Add(syncRow);
 
         _workPanel.Children.Add(new Separator());
-        _workPanel.Children.Add(Label("Локальные записи"));
+        _workPanel.Children.Add(Label("История событий"));
         _eventsList = new ListBox { MaxHeight = 260 };
         _workPanel.Children.Add(_eventsList);
 
@@ -397,12 +426,18 @@ public class MainWindow : Window
             _userId = DesktopApiClient.DecodeUserId(auth.Token);
             _role = auth.Role;
 
-            if (_userId == Guid.Empty)
+            if (_userId == Guid.Empty || _actionInProgress)
             {
                 _loginStatus.Text = "Сервер вернул токен без идентификатора пользователя.";
                 _loginStatus.Foreground = Brushes.Firebrick;
                 return;
             }
+
+            var existingEvents = await _store.GetAllAsync();
+            var previousDevice = existingEvents.LastOrDefault(item => item.UserId == _userId)?.DeviceId;
+            var seed = $"{DesktopPaths.GetOrCreateDeviceId()}:{_api.BaseUrl}:{_userId}";
+            var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(seed));
+            _deviceId = previousDevice ?? new Guid(hash.AsSpan(0, 16));
 
             // Устройство нужно серверу для FK-проверки событий; при офлайне
             // регистрация отложится до первой успешной синхронизации.
@@ -431,10 +466,13 @@ public class MainWindow : Window
         _workPanel.IsVisible = true;
         _userText.Text = $"{email} · {_role}";
 
+        _serverEvents = null;
+        _online = false;
         _projects = await _api.GetProjectsAsync();
         RebuildProjectBox();
 
         await LoadTasksAsync();
+        await TrySyncAsync(auto: true);
         await RefreshAsync();
         _ticker.Start();
 
@@ -444,9 +482,16 @@ public class MainWindow : Window
 
     private void OnLogoutClick(object? sender, RoutedEventArgs e)
     {
+        if (_syncing || _actionInProgress)
+        {
+            _syncText.Text = "Дождитесь завершения синхронизации.";
+            return;
+        }
         _ticker.Stop();
         _autoSyncTimer.Stop();
         _api.SetToken(null);
+        _userId = Guid.Empty;
+        _serverEvents = null;
         _workPanel.IsVisible = false;
         _loginPanel.IsVisible = true;
         _allTasks = new List<TaskInfo>();
@@ -584,7 +629,7 @@ public class MainWindow : Window
     private void OnProjectSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         ApplyTaskFilter();
-        _ = RefreshAsync();
+        if (!_restoringSelection) _ = RefreshAsync();
     }
 
     private async void OnSubtasksClick(object? sender, RoutedEventArgs e)
@@ -608,8 +653,11 @@ public class MainWindow : Window
 
     private async Task RefreshAsync()
     {
-        var events = await _store.GetAllAsync();
-        var pending = events.Count(x => x.SyncStatus == SyncStatus.Pending);
+        if (_userId == Guid.Empty || _restoringSelection) return;
+        var local = (await _store.GetAllAsync()).Where(e => e.UserId == _userId).ToList();
+        var events = _serverEvents is null ? local : _serverEvents.Concat(local.Where(e => e.SyncStatus == SyncStatus.Pending))
+            .DistinctBy(e => e.Id).OrderBy(e => e.Timestamp).ToList();
+        var pending = local.Count(x => x.SyncStatus == SyncStatus.Pending);
 
         _eventsList.ItemsSource = events
             .OrderByDescending(x => x.Timestamp)
@@ -622,14 +670,27 @@ public class MainWindow : Window
             .ToList();
 
         var key = StatusKey(events);
+        if (key is "working" or "break")
+        {
+            var active = events.LastOrDefault(e => e.TaskId.HasValue);
+            _restoringSelection = true;
+            try
+            {
+                if (active?.ProjectId is Guid projectId && SelectedProjectId() != projectId)
+                    _projectBox.SelectedItem = _projectBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is Guid id && id == projectId);
+                if (active?.TaskId is Guid taskId && SelectedTaskId() != taskId)
+                    _taskBox.SelectedItem = _taskBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is Guid id && id == taskId);
+            }
+            finally { _restoringSelection = false; }
+        }
         var task = SelectedTrackableTask();
 
         // Учёт времени привязан к задаче: без выбранной доступной задачи
         // кнопки работы выключены (FR: пользователь выбирает проект → задачу).
-        _startButton.IsEnabled = key is "idle" or "done" && task is not null;
-        _breakButton.IsEnabled = key == "working" && task is not null;
-        _resumeButton.IsEnabled = key == "break" && task is not null;
-        _endButton.IsEnabled = key is "working" or "break" && task is not null;
+        _startButton.IsEnabled = !_actionInProgress && key is "idle" or "done" && task is not null && task.Status is not ("Done" or "Cancelled");
+        _breakButton.IsEnabled = !_actionInProgress && key == "working" && task is not null;
+        _resumeButton.IsEnabled = !_actionInProgress && key == "break" && task is not null;
+        _endButton.IsEnabled = !_actionInProgress && key is "working" or "break" && task is not null;
         _projectBox.IsEnabled = key is "idle" or "done";
         _taskBox.IsEnabled = key is "idle" or "done";
         _subtasksButton.IsEnabled = SelectedTaskId() is not null;
@@ -645,15 +706,15 @@ public class MainWindow : Window
 
         _syncText.Text = pending > 0
             ? $"{pending} записей ждут синхронизации"
-            : "Всё синхронизировано";
-        _syncText.Foreground = pending > 0 ? Brushes.DarkOrange : Brushes.SeaGreen;
+            : _online ? "Всё синхронизировано" : "Нет связи с сервером";
+        _syncText.Foreground = pending > 0 || !_online ? Brushes.DarkOrange : Brushes.SeaGreen;
 
         (_statusText.Text, _statusText.Foreground, _timerText.IsVisible) = key switch
         {
             "working" => ("Работаю", Brushes.SeaGreen, true),
             "break" => ("Перерыв", Brushes.DarkOrange, false),
-            "done" => ("День завершён", Brushes.SteelBlue, false),
-            _ => ("День не начат", Brushes.Gray, false)
+            "done" => ("Задача завершена", Brushes.SteelBlue, false),
+            _ => ("Выберите задачу", Brushes.Gray, false)
         };
 
         if (key == "working")
@@ -677,7 +738,7 @@ public class MainWindow : Window
         }
 
         var elapsed = DateTime.UtcNow - start;
-        _timerText.Text = elapsed.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture);
+        _timerText.Text = $"{(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
     }
 
     private static string Label(WorkEventType type) =>
@@ -730,14 +791,12 @@ public class MainWindow : Window
     };
 
     /// <summary>
-    /// Ключ статуса по последнему событию дня. Совпадает с логикой веб-клиента,
+    /// Ключ статуса по последнему событию. Совпадает с логикой веб-клиента,
     /// чтобы на всех платформах сотрудник видел одно и то же состояние.
     /// </summary>
     private static string StatusKey(List<LocalWorkEvent> events)
     {
-        var today = DateTime.UtcNow.Date;
         var todays = events
-            .Where(x => x.Timestamp.Date == today)
             .OrderBy(x => x.Timestamp)
             .ToList();
 
@@ -760,18 +819,17 @@ public class MainWindow : Window
     private static LocalWorkEvent? LastOpenStart(List<LocalWorkEvent> events)
     {
         var todays = events
-            .Where(x => x.Timestamp.Date == DateTime.UtcNow.Date)
             .OrderByDescending(x => x.Timestamp)
             .ToList();
 
         foreach (var ev in todays)
         {
-            if (ev.Type == WorkEventType.StartWork)
+            if (ev.Type is WorkEventType.StartWork or WorkEventType.EndBreak)
             {
                 return ev;
             }
 
-            if (ev.Type == WorkEventType.EndWork)
+            if (ev.Type is WorkEventType.EndWork or WorkEventType.StartBreak)
             {
                 return null;
             }
@@ -786,7 +844,7 @@ public class MainWindow : Window
 
     private async void OnAction(WorkEventType type)
     {
-        if (_userId == Guid.Empty)
+        if (_userId == Guid.Empty || _actionInProgress)
         {
             return;
         }
@@ -858,6 +916,7 @@ public class MainWindow : Window
         finally
         {
             SetBusy(false);
+            await RefreshAsync();
         }
     }
 
@@ -880,17 +939,21 @@ public class MainWindow : Window
         try
         {
             // SyncService пишет прогресс в Console — вне терминала это безопасно.
-            await _api.SyncPendingEventsAsync(_store);
+            await _api.SyncPendingEventsAsync(_store, _userId);
+            _serverEvents = await _api.GetEventsAsync(_userId);
+            _online = true;
             await RefreshAsync();
 
             // После успешной отправки пересчитываем наработку по задачам.
             await LoadTasksAsync();
+            await RefreshAsync();
         }
         catch (Exception ex)
         {
+            _online = false;
             // Офлайн — штатное состояние: данные остаются в локальной очереди.
             _syncText.Text = auto
-                ? _syncText.Text
+                ? "Нет связи с сервером — записи сохранены локально."
                 : "Нет связи с сервером — записи сохранены локально. " + ex.Message;
             _syncText.Foreground = Brushes.DarkOrange;
         }
@@ -902,10 +965,14 @@ public class MainWindow : Window
 
     private void SetBusy(bool busy)
     {
-        _startButton.IsEnabled = !busy;
-        _breakButton.IsEnabled = !busy;
-        _resumeButton.IsEnabled = !busy;
-        _endButton.IsEnabled = !busy;
+        _actionInProgress = busy;
+        if (busy)
+        {
+            _startButton.IsEnabled = false;
+            _breakButton.IsEnabled = false;
+            _resumeButton.IsEnabled = false;
+            _endButton.IsEnabled = false;
+        }
         _syncButton.IsEnabled = !busy;
     }
 }

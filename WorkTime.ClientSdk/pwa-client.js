@@ -1,4 +1,4 @@
-// Клиентский SDK для PWA (веб)
+﻿// Клиентский SDK для PWA (веб)
 // Хранение событий в IndexedDB (офлайн-очередь)
 
 const DB_NAME = 'worktime_db';
@@ -39,10 +39,19 @@ export async function nextDeviceSeq(){
   });
 }
 
+export function createUuid() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export async function createEvent({ userId, deviceId, type, timestamp = new Date(), projectId = null, taskId = null }){
   const seq = await nextDeviceSeq();
   const ev = {
-    Id: crypto.randomUUID(),
+    Id: createUuid(),
     UserId: userId,
     DeviceId: deviceId,
     Type: type,
@@ -104,8 +113,8 @@ export async function deleteOutboxEvent(id){
   return clearOutbox([id]);
 }
 
-export async function syncOutbox({ apiBase = '', idempotencyKey = null, token = null } = {}){
-  const outbox = await getOutbox();
+export async function syncOutbox({ apiBase = '', idempotencyKey = null, token = null, userId = null } = {}){
+  const outbox = (await getOutbox()).filter(event => !userId || event.UserId === userId);
   if (!outbox.length) return { results: [] };
 
   // Преобразуем события очереди в операции синхронизации

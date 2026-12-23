@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
@@ -32,12 +33,31 @@ class DeviceIdentity {
 
   /// Возвращает существующий Id устройства или создаёт и запоминает новый.
   String deviceId() {
-    var id = _prefs.getString(_deviceKey);
+    final user = userId();
+    final key = user == null ? _deviceKey : "${_deviceKey}_$user";
+    var id = _prefs.getString(key);
     if (id == null || id.isEmpty) {
       id = const Uuid().v4();
-      _prefs.setString(_deviceKey, id);
+      _prefs.setString(key, id);
     }
     return id;
+  }
+
+  String _catalogKey(String name) =>
+      'worktime_catalog:${serverUrl()}:${userId()}:$name';
+
+  List<Map<String, dynamic>> readCatalog(String name) {
+    final raw = _prefs.getString(_catalogKey(name));
+    if (raw == null) return [];
+    try {
+      return (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveCatalog(String name, List<Map<String, dynamic>> rows) async {
+    await _prefs.setString(_catalogKey(name), jsonEncode(rows));
   }
 
   String serverUrl() => _prefs.getString(_serverKey) ?? defaultServer;
@@ -47,7 +67,19 @@ class DeviceIdentity {
 
   String? token() => _prefs.getString(_tokenKey);
 
-  Future<void> saveSession(String token, String userId, String email, [String role = 'Employee']) async {
+  Future<void> saveSession(
+    String token,
+    String userId,
+    String email, [
+    String role = 'Employee',
+  ]) async {
+    final key = "${_deviceKey}_$userId";
+    final owner = _prefs.getString("${_deviceKey}_owner");
+    if (_prefs.getString(key) == null && (owner == null || owner == userId)) {
+      final legacy = _prefs.getString(_deviceKey);
+      if (legacy != null) await _prefs.setString(key, legacy);
+      await _prefs.setString("${_deviceKey}_owner", userId);
+    }
     await _prefs.setString(_tokenKey, token);
     await _prefs.setString(_userKey, userId);
     await _prefs.setString(_emailKey, email);
@@ -94,9 +126,13 @@ class DeviceIdentity {
   Future<bool> restoreSession(ApiClient api) async {
     final savedToken = token();
     final uid = userId();
-    if (savedToken == null || savedToken.isEmpty || uid == null || uid.isEmpty) {
+    if (savedToken == null ||
+        savedToken.isEmpty ||
+        uid == null ||
+        uid.isEmpty) {
       return false;
     }
+    await saveSession(savedToken, uid, email() ?? "", role());
     api.baseUrl = serverUrl();
     api.setToken(savedToken);
     return true;

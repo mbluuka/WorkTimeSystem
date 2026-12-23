@@ -54,11 +54,17 @@ class SyncService {
 
   SyncService(this.api, this.store, this.identity);
 
+  Future<void> waitForIdle() async {
+    await _inFlight;
+  }
+
   Future<SyncOutcome> syncNow() {
     final running = _inFlight;
     if (running != null) return running;
 
-    final future = _syncOnce();
+    final future = _syncOnce().catchError(
+      (Object e) => SyncOutcome(error: e.toString()),
+    );
     _inFlight = future;
     // Снимаем признак после завершения, в том числе с ошибкой.
     future.whenComplete(() => _inFlight = null);
@@ -74,7 +80,9 @@ class SyncService {
     var failed = 0;
     String? firstError;
 
-    final pending = await store.pending();
+    final userId = identity.userId();
+    if (userId == null) return const SyncOutcome(error: "Нет активной сессии");
+    final pending = await store.pending(userId: userId);
     for (final event in pending) {
       try {
         await api.postWorkEvent(event);
@@ -96,8 +104,8 @@ class SyncService {
             await store.markSynced(event.id, DateTime.now().toUtc());
             pushed++;
             continue;
-          } on ApiException catch (e2) {
-            firstError ??= e2.message;
+          } catch (e2) {
+            firstError ??= e2.toString();
             failed++;
             continue;
           }
@@ -105,14 +113,18 @@ class SyncService {
         // Прочие ошибки (401, 403, 5xx): запись остаётся Pending.
         firstError ??= e.message;
         failed++;
+      } catch (e) {
+        firstError ??= e.toString();
+        failed++;
+        break;
       }
     }
 
     var pulled = 0;
     try {
       pulled = await _pull();
-    } on ApiException {
-      // Pull не критичен: локальные данные уже сохранены и отправлены.
+    } catch (e) {
+      firstError ??= e.toString();
     }
 
     return SyncOutcome(
@@ -123,46 +135,27 @@ class SyncService {
     );
   }
 
-  /// Забирает с сервера события, созданные после последней выгрузки.
-  ///
-  /// Это закрывает разрыв local-first между устройствами: событие,
-  /// поставленное с десктопа, появляется в мобильной истории.
-  /// Собственные неотправленные записи не перезаписываются — вставка
-  /// идемпотентна по Id.
   Future<int> _pull() async {
     final userId = identity.userId();
     if (userId == null || userId.isEmpty) return 0;
-
-    final since = identity.lastSyncAt();
-    final remote = await api.syncEvents(userId: userId, since: since);
-
-    var added = 0;
-    for (final json in remote) {
-      final id = json['id'] as String?;
-      if (id == null) continue;
-
-      final event = WorkEvent(
-        id: id,
-        userId: json['userId'] as String,
-        deviceId: json['deviceId'] as String,
-        type: WorkEventType.fromWireName(json['type'] as String?),
-        timestamp: DateTime.parse(json['timestamp'] as String).toUtc(),
-        createdAt: DateTime.parse(json['createdAt'] as String).toUtc(),
-        syncedAt: json['syncedAt'] == null
-            ? null
-            : DateTime.parse(json['syncedAt'] as String).toUtc(),
-        syncStatus: SyncStatus.synced,
-        deviceSeq: 0, // принадлежит другому устройству, наш счётчик не трогаем
-        projectId: json['projectId'] as String?,
-      );
-
-      // Вставка игнорирует дубликат по Id, поэтому считаем только реально
-      // добавленные строки.
-      if (await store.insertIfAbsent(event)) added++;
-    }
-
-    await identity.saveLastSync(DateTime.now().toUtc());
-    return added;
+    final remote = await api.rows('/api/workevents?userId=$userId');
+    final events = remote
+        .map(
+          (json) => WorkEvent(
+            id: json['id'] as String,
+            userId: json['userId'] as String,
+            deviceId: json['deviceId'] as String,
+            type: WorkEventType.fromWireName(json['type'] as String?),
+            timestamp: DateTime.parse(json['timestamp'] as String).toUtc(),
+            createdAt: DateTime.parse(json['createdAt'] as String).toUtc(),
+            syncStatus: SyncStatus.synced,
+            deviceSeq: 0,
+            projectId: json['projectId'] as String?,
+            taskId: json['taskId'] as String?,
+          ),
+        )
+        .toList();
+    return store.replaceSynced(userId, events);
   }
 
   /// Регистрация устройства при первом входе онлайн.

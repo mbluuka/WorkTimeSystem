@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+﻿import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { api, getCurrentUser } from '../api'
-import { createEvent, getOutbox, syncOutbox, updateOutboxEvent, deleteOutboxEvent } from '../pwaClient'
+import { createUuid, createEvent, getOutbox, syncOutbox, updateOutboxEvent, deleteOutboxEvent } from '../pwaClient'
 import { requestBackgroundSync, runSync, SYNCED_EVENT, SYNC_FAILED_EVENT } from '../offlineSync'
 
 // ============================================================
@@ -57,43 +57,53 @@ const STATUS_CONFIG = {
   done:   { text: 'Задача завершена',    color: '#0d6efd', bg: '#d1ecf1' }
 }
 
+function lastTaskEvent(events) {
+  return events.filter(event => event.taskId)
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))[0] || null
+}
+
 function getStatusKey(allEvents) {
-  if (!allEvents?.length) return 'idle'
-  const sorted = [...allEvents].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))
-  const last = sorted[sorted.length - 1]
-  switch (last.type) {
-    case 'StartWork':  return 'working'
+  const last = lastTaskEvent(allEvents || [])
+  switch (last?.type) {
+    case 'StartWork':
+    case 'EndBreak': return 'working'
     case 'StartBreak': return 'break'
-    case 'EndBreak':   return 'working'
-    case 'EndWork':    return 'done'
-    default:           return 'idle'
+    case 'EndWork': return 'done'
+    default: return 'idle'
   }
 }
 
-// Последний старт работы, после которого не было завершения.
 function getLastStartWorkEvent(allEvents) {
-  if (!allEvents?.length) return null
-  const sorted = [...allEvents].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
-  for (const ev of sorted) {
-    if (ev.type === 'StartWork' || ev.type === 'EndBreak') {
-      const afterEnd = sorted.find(e =>
-        (e.type === 'EndWork' || e.type === 'StartBreak') &&
-        new Date(e.timestamp) > new Date(ev.timestamp)
-      )
-      if (!afterEnd) return ev
-    }
-  }
-  return null
+  const last = lastTaskEvent(allEvents || [])
+  return ['StartWork', 'EndBreak'].includes(last?.type) ? last : null
 }
 
-// Задача, над которой идёт работа: последнее событие с taskId.
 function getActiveTaskId(allEvents) {
-  if (!allEvents?.length) return null
-  const sorted = [...allEvents].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))
-  for (let i = sorted.length - 1; i >= 0; i--) {
-    if (sorted[i].taskId) return sorted[i].taskId
+  const last = lastTaskEvent(allEvents || [])
+  return last && last.type !== 'EndWork' ? last.taskId : null
+}
+
+function readAccountCache(userId, key, fallback) {
+  try { return JSON.parse(localStorage.getItem(`wt_cache:${userId}:${key}`)) ?? fallback }
+  catch { return fallback }
+}
+
+function writeAccountCache(userId, key, value) {
+  try { localStorage.setItem(`wt_cache:${userId}:${key}`, JSON.stringify(value)) }
+  catch { /* Storage can be full or disabled. */ }
+}
+
+function deviceForUser(userId) {
+  const key = `wt_device:${userId}`
+  let id = localStorage.getItem(key)
+  if (!id) {
+    const owner = localStorage.getItem('wt_legacy_device_owner')
+    const legacy = localStorage.getItem('deviceId')
+    id = legacy && (!owner || owner === userId) ? legacy : createUuid()
+    if (legacy && !owner) localStorage.setItem('wt_legacy_device_owner', userId)
+    localStorage.setItem(key, id)
   }
-  return null
+  return id
 }
 
 function getPeriodRange(period) {
@@ -131,10 +141,10 @@ function Modal({ isOpen, onClose, title, children }) {
 export default function Dashboard({ onLogout }) {
   const user = getCurrentUser()
   const [outbox, setOutbox] = useState([])
-  const [events, setEvents] = useState([])
-  const [summary, setSummary] = useState(null)
-  const [projects, setProjects] = useState([])
-  const [tasks, setTasks] = useState([])
+  const [events, setEvents] = useState(() => readAccountCache(user.id, 'events', []))
+  const [summary, setSummary] = useState(() => readAccountCache(user.id, 'summary', null))
+  const [projects, setProjects] = useState(() => readAccountCache(user.id, 'projects', []))
+  const [tasks, setTasks] = useState(() => readAccountCache(user.id, 'tasks', []))
   const [loading, setLoading] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [elapsed, setElapsed] = useState(0)
@@ -149,24 +159,25 @@ export default function Dashboard({ onLogout }) {
   const [subtaskTask, setSubtaskTask] = useState(null)
   const [subtasks, setSubtasks] = useState([])
   const [subtaskForm, setSubtaskForm] = useState({ title: '', description: '', minutesSpent: 30 })
-  const [deviceId, setDeviceId] = useState(() => localStorage.getItem('deviceId') || '')
+  const [deviceId] = useState(() => deviceForUser(user.id))
   const elapsedRef = useRef(null)
 
   // ---------- Загрузка данных ----------
 
   useEffect(() => {
-    if (!deviceId) {
-      const newId = crypto.randomUUID()
-      setDeviceId(newId)
-      localStorage.setItem('deviceId', newId)
-    }
-    ensureDeviceRegistered(deviceId || localStorage.getItem('deviceId'))
+    ensureDeviceRegistered(deviceId)
     loadProjects()
     loadTasks()
     loadOutbox()
     loadEvents()
     loadSummary()
     runSync('mount')
+    const refreshTimer = setInterval(() => {
+      loadEvents()
+      loadTasks()
+      loadProjects()
+    }, 30000)
+    return () => clearInterval(refreshTimer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -235,6 +246,12 @@ export default function Dashboard({ onLogout }) {
     [tasks, activeTaskId]
   )
 
+  useEffect(() => {
+    if (!activeTask) return
+    setSelectedProjectId(activeTask.projectId || "")
+    setSelectedTaskId(activeTask.id)
+  }, [activeTaskId, activeTask?.projectId])
+
   const filteredEvents = useMemo(() => {
     const { from } = getPeriodRange(period)
 
@@ -269,20 +286,25 @@ export default function Dashboard({ onLogout }) {
   async function ensureDeviceRegistered(id) {
     if (!id || !user?.id) return
     try {
-      await api.registerDevice({ id, userId: user.id, name: 'Web PWA', platform: navigator.platform || 'Web' })
+      await api.registerDevice({ id, userId: user.id, name: window.WorkTimeNative ? 'WorkTime Mobile' : typeof window.invokeCSharpAction === 'function' ? 'WorkTime Desktop' : 'Web PWA', platform: navigator.platform || 'Web' })
     } catch { /* silently fail, will retry on sync */ }
   }
 
   // ---------- Загрузка ----------
 
   async function loadProjects() {
-    try { setProjects(await api.getProjects() || []) } catch { setError('Не удалось загрузить проекты') }
+    try {
+      const data = await api.getProjects() || []
+      setProjects(data)
+      writeAccountCache(user.id, 'projects', data)
+    } catch { /* Сохраняем доступные ранее проекты офлайн. */ }
   }
 
   async function loadTasks() {
     try {
       const data = await api.getMyTasks()
       setTasks(data || [])
+      writeAccountCache(user.id, 'tasks', data || [])
     } catch { /* задачи могут быть недоступны офлайн */ }
   }
 
@@ -292,8 +314,9 @@ export default function Dashboard({ onLogout }) {
 
   async function loadEvents() {
     try {
-      const data = await api.getEvents()
-      setEvents(data || [])
+      const data = await api.getEvents(`?userId=${encodeURIComponent(user.id)}`)
+      setEvents((data || []).filter(event => event.userId === user.id))
+      writeAccountCache(user.id, 'events', (data || []).filter(event => event.userId === user.id))
     } catch (e) { setError('Ошибка загрузки событий: ' + e.message) }
   }
 
@@ -304,6 +327,7 @@ export default function Dashboard({ onLogout }) {
       from.setDate(from.getDate() - 7)
       const s = await api.getSummary(user.id, from.toISOString(), now.toISOString())
       setSummary(s)
+      writeAccountCache(user.id, 'summary', s)
     } catch { /* ignore */ }
   }
 
@@ -314,9 +338,9 @@ export default function Dashboard({ onLogout }) {
 
     const taskForAction = type === 'StartWork'
       ? selectedTask
-      : (activeTask || selectedTask)
+      : activeTask
 
-    if (!taskForAction) {
+    if (!taskForAction || !taskForAction.canTrack) {
       setError('Сначала выберите задачу проекта')
       return
     }
@@ -503,7 +527,7 @@ export default function Dashboard({ onLogout }) {
 
   const syncCount = outbox.length
   const progressPct = Math.min(100, Math.round((summary?.totalWorkMinutes || 0) / 480 * 100))
-  const canStart = !!selectedTask && (statusKey === 'idle' || statusKey === 'done')
+  const canStart = !!selectedTask?.canTrack && !['Done', 'Cancelled'].includes(selectedTask.status) && (statusKey === 'idle' || statusKey === 'done')
 
   return (
     <div className="dashboard">
@@ -536,6 +560,7 @@ export default function Dashboard({ onLogout }) {
               <select
                 value={selectedProjectId}
                 onChange={e => { setSelectedProjectId(e.target.value); setSelectedTaskId('') }}
+                disabled={statusKey === 'working' || statusKey === 'break'}
               >
                 <option value="">Все доступные проекты</option>
                 {projects.map(p => (
@@ -637,21 +662,21 @@ export default function Dashboard({ onLogout }) {
             <button
               className="btn btn-warning btn-lg"
               onClick={() => handleAction('StartBreak')}
-              disabled={loading || statusKey !== 'working'}
+              disabled={loading || statusKey !== 'working' || !activeTask}
             >
               ⏸ Пауза
             </button>
             <button
               className="btn btn-info btn-lg"
               onClick={() => handleAction('EndBreak')}
-              disabled={loading || statusKey !== 'break'}
+              disabled={loading || statusKey !== 'break' || !activeTask}
             >
               ▶ Продолжить
             </button>
             <button
               className="btn btn-danger btn-lg"
               onClick={() => handleAction('EndWork')}
-              disabled={loading || (statusKey !== 'working' && statusKey !== 'break')}
+              disabled={loading || !activeTask || (statusKey !== 'working' && statusKey !== 'break')}
             >
               ■ Завершить задачу
             </button>

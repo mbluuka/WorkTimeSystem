@@ -1,4 +1,4 @@
-* { box-sizing: border-box; }
+﻿* { box-sizing: border-box; }
 
 body {
   font-family: 'Segoe UI', Arial, Helvetica, sans-serif;
@@ -719,4 +719,20 @@ body {
   .topbar { flex-direction: column; gap: 8px; }
   .card-header { flex-direction: column; align-items: flex-start; }
   .summary-grid { grid-template-columns: repeat(2, 1fr); }
+}
+/* The shared interface also runs inside phone-size WebViews. */
+@media (max-width: 600px) {
+  .auth-card { padding: 24px; }
+  .topbar-left, .topbar-right { flex-wrap: wrap; justify-content: center; }
+  .card { min-width: 0; max-width: 100%; overflow-x: auto; }
+  .inline-form, .sync-row, .sync-buttons, .tabs, .period-selector {
+    flex-wrap: wrap;
+  }
+  .inline-form > label { min-width: 0; width: 100%; }
+  .inline-form select, .inline-form input { max-width: 100%; }
+  .tabs { row-gap: 6px; }
+  .table { min-width: 550px; }
+  .summary-grid { gap: 8px; }
+  .status-actions { flex-direction: column; }
+  .modal { width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto; }
 }

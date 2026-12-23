@@ -1,4 +1,4 @@
-// API-клиент с JWT-аутентификацией
+﻿// API-клиент с JWT-аутентификацией
 const API_BASE = import.meta.env.VITE_API_BASE || '';
 
 let token = localStorage.getItem('wt_token') || '';
@@ -82,6 +82,32 @@ async function request(path, options = {}) {
 
 // Экспорт отдаёт бинарные файлы (PDF/XLSX), поэтому ответ читается как Blob,
 // а не как JSON, и сразу сохраняется на диск.
+async function saveDownloadedBlob(blob, name) {
+  const postNative = window.WorkTimeNative?.postMessage
+    ? message => window.WorkTimeNative.postMessage(message)
+    : typeof window.invokeCSharpAction === 'function'
+      ? message => window.invokeCSharpAction(message)
+      : null;
+  if (postNative) {
+    const data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1]);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+    postNative(JSON.stringify({ type: 'save-report', name, data }));
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function downloadFile(path, filename) {
   const headers = {};
   if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -104,15 +130,7 @@ async function downloadFile(path, filename) {
     throw new Error(msg);
   }
 
-  const blob = await resp.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  await saveDownloadedBlob(await resp.blob(), filename);
 }
 
 // POST-экспорт: фильтры (диапазон, пользователи, проекты) передаются телом,
@@ -149,15 +167,7 @@ async function downloadFilePost(path, body, filename) {
   const m = cd.match(/filename="?([^"]+)"?/);
   if (m) name = m[1];
 
-  const blob = await resp.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  await saveDownloadedBlob(await resp.blob(), name);
 }
 
 export const api = {

@@ -86,7 +86,7 @@ class _LoginScreenState extends State<LoginScreen> {
           name: widget.identity.deviceName(),
           platform: widget.identity.platform(),
         );
-      } on ApiException {
+      } catch (_) {
         // Офлайн при входе — не ошибка: регистрация произойдёт при
         // первой синхронизации (см. SyncService).
       }
@@ -113,11 +113,15 @@ class _LoginScreenState extends State<LoginScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text('Учёт рабочего времени',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+              const Text(
+                'Учёт рабочего времени',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+              ),
               const SizedBox(height: 4),
-              const Text('Мобильный клиент. Работает офлайн: отметки '
-                  'сохраняются на устройстве и уходят на сервер при связи.'),
+              const Text(
+                'Мобильный клиент. Работает офлайн: отметки '
+                'сохраняются на устройстве и уходят на сервер при связи.',
+              ),
               const SizedBox(height: 24),
               TextField(
                 controller: _server,
@@ -152,8 +156,10 @@ class _LoginScreenState extends State<LoginScreen> {
               if (_error != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: Text(_error!,
-                      style: const TextStyle(color: Colors.redAccent)),
+                  child: Text(
+                    _error!,
+                    style: const TextStyle(color: Colors.redAccent),
+                  ),
                 ),
               FilledButton(
                 onPressed: _busy ? null : _submit,
@@ -161,7 +167,8 @@ class _LoginScreenState extends State<LoginScreen> {
                     ? const SizedBox(
                         height: 20,
                         width: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2))
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
                     : const Text('Войти'),
               ),
             ],

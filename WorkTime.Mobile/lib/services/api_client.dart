@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -23,14 +24,26 @@ class ProjectInfo {
   /// Количество задач проекта.
   final int taskCount;
 
-  const ProjectInfo(this.id, this.name, {this.myRole = 'Member', this.taskCount = 0});
+  const ProjectInfo(
+    this.id,
+    this.name, {
+    this.myRole = 'Member',
+    this.taskCount = 0,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'myRole': myRole,
+    'taskCount': taskCount,
+  };
 
   factory ProjectInfo.fromJson(Map<String, dynamic> j) => ProjectInfo(
-        j['id'] as String,
-        j['name'] as String,
-        myRole: j['myRole'] as String? ?? 'Member',
-        taskCount: (j['taskCount'] as num?)?.toInt() ?? 0,
-      );
+    j['id'] as String,
+    j['name'] as String,
+    myRole: j['myRole'] as String? ?? 'Member',
+    taskCount: (j['taskCount'] as num?)?.toInt() ?? 0,
+  );
 }
 
 /// Задача проекта из `GET /api/tasks/my` (учёт времени по задачам).
@@ -65,21 +78,37 @@ class TaskInfo {
     this.canManage = false,
   });
 
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'projectId': projectId,
+    'projectName': projectName,
+    'title': title,
+    'description': description,
+    'assigneeName': assigneeName,
+    'status': status,
+    'dueDate': dueDate.toUtc().toIso8601String(),
+    'trackedMinutes': trackedMinutes,
+    'subtaskMinutes': subtaskMinutes,
+    'subtaskCount': subtaskCount,
+    'canTrack': canTrack,
+    'canManage': canManage,
+  };
+
   factory TaskInfo.fromJson(Map<String, dynamic> j) => TaskInfo(
-        id: j['id'] as String,
-        projectId: j['projectId'] as String,
-        projectName: j['projectName'] as String?,
-        title: j['title'] as String? ?? '',
-        description: j['description'] as String?,
-        assigneeName: j['assigneeName'] as String?,
-        status: j['status'] as String? ?? 'New',
-        dueDate: DateTime.parse(j['dueDate'] as String).toLocal(),
-        trackedMinutes: (j['trackedMinutes'] as num?)?.toInt() ?? 0,
-        subtaskMinutes: (j['subtaskMinutes'] as num?)?.toInt() ?? 0,
-        subtaskCount: (j['subtaskCount'] as num?)?.toInt() ?? 0,
-        canTrack: j['canTrack'] as bool? ?? false,
-        canManage: j['canManage'] as bool? ?? false,
-      );
+    id: j['id'] as String,
+    projectId: j['projectId'] as String,
+    projectName: j['projectName'] as String?,
+    title: j['title'] as String? ?? '',
+    description: j['description'] as String?,
+    assigneeName: j['assigneeName'] as String?,
+    status: j['status'] as String? ?? 'New',
+    dueDate: DateTime.parse(j['dueDate'] as String).toLocal(),
+    trackedMinutes: (j['trackedMinutes'] as num?)?.toInt() ?? 0,
+    subtaskMinutes: (j['subtaskMinutes'] as num?)?.toInt() ?? 0,
+    subtaskCount: (j['subtaskCount'] as num?)?.toInt() ?? 0,
+    canTrack: j['canTrack'] as bool? ?? false,
+    canManage: j['canManage'] as bool? ?? false,
+  );
 }
 
 /// Подзадача — запись о проделанной работе с отметкой времени.
@@ -101,13 +130,13 @@ class SubtaskInfo {
   });
 
   factory SubtaskInfo.fromJson(Map<String, dynamic> j) => SubtaskInfo(
-        id: j['id'] as String,
-        title: j['title'] as String? ?? '',
-        description: j['description'] as String?,
-        minutesSpent: (j['minutesSpent'] as num?)?.toInt() ?? 0,
-        isCompleted: j['isCompleted'] as bool? ?? true,
-        createdAt: DateTime.parse(j['createdAt'] as String).toLocal(),
-      );
+    id: j['id'] as String,
+    title: j['title'] as String? ?? '',
+    description: j['description'] as String?,
+    minutesSpent: (j['minutesSpent'] as num?)?.toInt() ?? 0,
+    isCompleted: j['isCompleted'] as bool? ?? true,
+    createdAt: DateTime.parse(j['createdAt'] as String).toLocal(),
+  );
 }
 
 /// Ошибка уровня API: код ответа + текст, который вернул сервер.
@@ -135,16 +164,17 @@ class ApiClient {
 
   String? _token;
 
-  ApiClient(this.baseUrl, {http.Client? client}) : _http = client ?? http.Client();
+  ApiClient(this.baseUrl, {http.Client? client})
+    : _http = client ?? http.Client();
 
   void setToken(String? token) => _token = token;
 
   bool get hasToken => _token != null && _token!.isNotEmpty;
 
   Map<String, String> get _headers => {
-        'Content-Type': 'application/json',
-        if (_token != null) 'Authorization': 'Bearer $_token',
-      };
+    'Content-Type': 'application/json',
+    if (_token != null) 'Authorization': 'Bearer $_token',
+  };
 
   /// Сервер может быть указан без схемы и без завершающего слэша.
   Uri _u(String path) {
@@ -156,15 +186,45 @@ class ApiClient {
     return Uri.parse('$base$path');
   }
 
+  Future<dynamic> request(String method, String path, {Object? body}) async {
+    final response = await _send(method, path, body);
+    if (response.bodyBytes.isEmpty) return null;
+    return jsonDecode(utf8.decode(response.bodyBytes));
+  }
+
+  Future<Uint8List> download(String path, {Object? body}) async {
+    final response = await _send(body == null ? 'GET' : 'POST', path, body);
+    return response.bodyBytes;
+  }
+
+  Future<http.Response> _send(String method, String path, Object? body) async {
+    final request = http.Request(method, _u(path))..headers.addAll(_headers);
+    if (body != null) request.body = jsonEncode(body);
+    final response = await _http
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(_timeout);
+    _ensureOk(response);
+    return response;
+  }
+
+  Future<List<Map<String, dynamic>>> rows(String path) async =>
+      (await request('GET', path) as List).cast<Map<String, dynamic>>();
+
   Future<AuthResult> login(String email, String password) async {
     final resp = await _http
-        .post(_u('/api/auth/login'),
-            headers: _headers,
-            body: jsonEncode({'email': email, 'password': password}))
+        .post(
+          _u('/api/auth/login'),
+          headers: _headers,
+          body: jsonEncode({'email': email, 'password': password}),
+        )
         .timeout(_timeout);
 
     if (resp.statusCode == 401 || resp.statusCode == 400) {
-      throw ApiException(resp.statusCode, _errorOf(resp, 'Неверный логин или пароль'));
+      throw ApiException(
+        resp.statusCode,
+        _errorOf(resp, 'Неверный логин или пароль'),
+      );
     }
     _ensureOk(resp);
 
@@ -183,25 +243,26 @@ class ApiClient {
     required String platform,
   }) async {
     final resp = await _http
-        .post(_u('/api/devices'),
-            headers: _headers,
-            body: jsonEncode({
-              'id': deviceId,
-              'userId': userId,
-              'name': name,
-              'platform': platform,
-            }))
+        .post(
+          _u('/api/devices'),
+          headers: _headers,
+          body: jsonEncode({
+            'id': deviceId,
+            'userId': userId,
+            'name': name,
+            'platform': platform,
+          }),
+        )
         .timeout(_timeout);
 
-    // 409 — устройство уже зарегистрировано ранее, это нормальный случай.
-    if (resp.statusCode == 409) return;
     _ensureOk(resp);
   }
 
   /// Список проектов (FR5).
   Future<List<ProjectInfo>> projects() async {
-    final resp =
-        await _http.get(_u('/api/projects'), headers: _headers).timeout(_timeout);
+    final resp = await _http
+        .get(_u('/api/projects'), headers: _headers)
+        .timeout(_timeout);
     _ensureOk(resp);
 
     final list = jsonDecode(resp.body) as List<dynamic>;
@@ -244,14 +305,16 @@ class ApiClient {
     required int minutesSpent,
   }) async {
     final resp = await _http
-        .post(_u('/api/tasks/$taskId/subtasks'),
-            headers: _headers,
-            body: jsonEncode({
-              'title': title,
-              'description': description,
-              'minutesSpent': minutesSpent,
-              'isCompleted': true,
-            }))
+        .post(
+          _u('/api/tasks/$taskId/subtasks'),
+          headers: _headers,
+          body: jsonEncode({
+            'title': title,
+            'description': description,
+            'minutesSpent': minutesSpent,
+            'isCompleted': true,
+          }),
+        )
         .timeout(_timeout);
     _ensureOk(resp);
   }
@@ -260,8 +323,11 @@ class ApiClient {
   /// в панели руководителя состояние совпадало с таймером сотрудника.
   Future<void> updateTaskStatus(String taskId, String status) async {
     final resp = await _http
-        .put(_u('/api/tasks/$taskId'),
-            headers: _headers, body: jsonEncode({'status': status}))
+        .put(
+          _u('/api/tasks/$taskId'),
+          headers: _headers,
+          body: jsonEncode({'status': status}),
+        )
         .timeout(_timeout);
     _ensureOk(resp);
   }
@@ -270,8 +336,11 @@ class ApiClient {
   /// вызывающий код решает, повторять ли позже.
   Future<void> postWorkEvent(WorkEvent event) async {
     final resp = await _http
-        .post(_u('/api/WorkEvents'),
-            headers: _headers, body: jsonEncode(event.toJson()))
+        .post(
+          _u('/api/WorkEvents'),
+          headers: _headers,
+          body: jsonEncode(event.toJson()),
+        )
         .timeout(_timeout);
     _ensureOk(resp);
   }
@@ -290,14 +359,16 @@ class ApiClient {
   Future<void> putWorkEvent(WorkEvent event, {DateTime? newTimestamp}) async {
     final ts = (newTimestamp ?? event.timestamp).toUtc().toIso8601String();
     final resp = await _http
-        .put(_u('/api/WorkEvents/${event.id}'),
-            headers: _headers,
-            body: jsonEncode({
-              'type': event.type.wireName,
-              'timestamp': ts,
-              'projectId': event.projectId,
-              'taskId': event.taskId,
-            }))
+        .put(
+          _u('/api/WorkEvents/${event.id}'),
+          headers: _headers,
+          body: jsonEncode({
+            'type': event.type.wireName,
+            'timestamp': ts,
+            'projectId': event.projectId,
+            'taskId': event.taskId,
+          }),
+        )
         .timeout(_timeout);
     _ensureOk(resp);
   }
@@ -307,8 +378,9 @@ class ApiClient {
   /// Окно корректировки здесь же: `PeriodEditGuard.CheckEdit` вызывается и
   /// при удалении, поэтому для записи старше 7 дней сервер вернёт 400.
   Future<void> deleteWorkEvent(String id) async {
-    final resp =
-        await _http.delete(_u('/api/WorkEvents/$id'), headers: _headers).timeout(_timeout);
+    final resp = await _http
+        .delete(_u('/api/WorkEvents/$id'), headers: _headers)
+        .timeout(_timeout);
     _ensureOk(resp);
   }
 
@@ -321,7 +393,8 @@ class ApiClient {
       if (from != null) 'from': from.toUtc().toIso8601String(),
       if (to != null) 'to': to.toUtc().toIso8601String(),
     };
-    final uri = _u('/api/WorkEvents').replace(queryParameters: query.isEmpty ? null : query);
+    final uri = _u('/api/WorkEvents')
+        .replace(queryParameters: query.isEmpty ? null : query);
     final resp = await _http.get(uri, headers: _headers).timeout(_timeout);
     _ensureOk(resp);
     return (jsonDecode(resp.body) as List<dynamic>)
@@ -364,7 +437,9 @@ class ApiClient {
       final body = resp.body;
       if (body.isEmpty) return fallback;
       final json = jsonDecode(body);
-      if (json is Map && json['message'] is String) return json['message'] as String;
+      if (json is Map && json['message'] is String) {
+        return json['message'] as String;
+      }
     } catch (_) {
       // не JSON — вернём исходный текст целиком или заглушку
     }
@@ -397,8 +472,9 @@ class ApiClient {
           payload += '=';
       }
 
-      final json =
-          jsonDecode(utf8.decode(base64.decode(payload))) as Map<String, dynamic>;
+      final json = jsonDecode(
+        utf8.decode(base64.decode(payload)),
+      ) as Map<String, dynamic>;
 
       for (final name in claimNames) {
         final value = json[name];
@@ -411,7 +487,8 @@ class ApiClient {
   }
 
   static final _guidRe = RegExp(
-      r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
 
   static bool _looksLikeGuid(String s) => _guidRe.hasMatch(s);
 }

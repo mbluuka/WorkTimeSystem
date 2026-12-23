@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -27,7 +27,7 @@ public class DesktopApiClient
             Converters = { new JsonStringEnumConverter() }
         };
 
-    private readonly HttpClient _http;
+    private HttpClient _http;
 
     public DesktopApiClient(string baseUrl)
     {
@@ -55,11 +55,46 @@ public class DesktopApiClient
         }
 
         BaseUrl = normalized;
-        _http.BaseAddress = new Uri(normalized);
+        _http.Dispose();
+        _http = new HttpClient { BaseAddress = new Uri(normalized), Timeout = TimeSpan.FromSeconds(15) };
+        _tasks = null;
         SetToken(null);
     }
 
     private static string Normalize(string baseUrl) => baseUrl.TrimEnd('/') + "/";
+
+    public async Task<JsonElement> RequestAsync(string method, string path, object? body = null)
+    {
+        using var request = new HttpRequestMessage(new HttpMethod(method), path);
+        if (body is not null) request.Content = JsonContent.Create(body, options: JsonOptions);
+        using var response = await _http.SendAsync(request);
+        var content = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"HTTP {(int)response.StatusCode}: {content}");
+        if (string.IsNullOrWhiteSpace(content)) return default;
+        using var document = JsonDocument.Parse(content);
+        return document.RootElement.Clone();
+    }
+
+    public async Task<byte[]> DownloadAsync(string path, object? body = null)
+    {
+        using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, path);
+        if (body is not null) request.Content = JsonContent.Create(body, options: JsonOptions);
+        using var response = await _http.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsByteArrayAsync();
+    }
+
+    public async Task<List<LocalWorkEvent>> GetEventsAsync(Guid userId)
+    {
+        var events = await _http.GetFromJsonAsync<List<LocalWorkEvent>>($"api/workevents?userId={userId}", JsonOptions) ?? new();
+        foreach (var item in events)
+        {
+            item.SyncStatus = SyncStatus.Synced;
+            item.Timestamp = item.Timestamp.ToUniversalTime();
+        }
+        return events;
+    }
 
     public string? Token { get; private set; }
 
@@ -137,11 +172,11 @@ public class DesktopApiClient
     /// (WorkTime.Client) обеспечивает идемпотентность и порядок deviceSeq.
     /// Бросает исключение при отсутствии связи — GUI показывает офлайн-статус.
     /// </summary>
-    public async Task SyncPendingEventsAsync(LocalEventStore store)
+    public async Task SyncPendingEventsAsync(LocalEventStore store, Guid userId)
     {
         var pending = await store.GetPendingAsync();
 
-        foreach (var workEvent in pending)
+        foreach (var workEvent in pending.FindAll(item => item.UserId == userId))
         {
             var resp = await PostWorkEventAsync(workEvent);
 

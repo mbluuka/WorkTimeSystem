@@ -1,4 +1,4 @@
-// Фоновая синхронизация офлайн-очереди (FR10).
+﻿// Фоновая синхронизация офлайн-очереди (FR10).
 //
 // Требование: при восстановлении связи очередь должна уйти на сервер
 // автоматически, без действий пользователя. Здесь собраны все три
@@ -95,6 +95,9 @@ export function runSync(reason = 'manual') {
 export function startOfflineSync() {
   if (started) return
   started = true
+
+  // Loopback clients remain online even when the remote server is unavailable.
+  setInterval(() => runSync('periodic'), 20000)
 
   // 1. Сеть появилась.
   window.addEventListener('online', () => {
