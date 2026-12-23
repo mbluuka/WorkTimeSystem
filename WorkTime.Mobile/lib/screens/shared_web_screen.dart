@@ -67,7 +67,10 @@ class _SharedWebScreenState extends State<_SharedWebScreen> {
     try {
       final address = SharedWebHost.normalize(_server);
       await _host?.close();
-      _host = await SharedWebHost.start(address.toString());
+      _host = await SharedWebHost.start(
+        address.toString(),
+        loadBundledAsset: _loadWebAsset,
+      );
       final origin = _host!.origin;
       final controller = WebViewController();
       await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
@@ -107,6 +110,15 @@ class _SharedWebScreenState extends State<_SharedWebScreen> {
       if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _connecting = false);
+    }
+  }
+
+  Future<Uint8List?> _loadWebAsset(String path) async {
+    try {
+      final data = await rootBundle.load("assets/web/$path");
+      return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    } on FlutterError {
+      return null;
     }
   }
 
@@ -182,11 +194,7 @@ class _SharedWebScreenState extends State<_SharedWebScreen> {
           onPressed: _connecting
               ? null
               : () {
-                  if (_controller == null) {
-                    _connect();
-                  } else {
-                    _controller!.reload();
-                  }
+                  _connect();
                 },
         ),
         PopupMenuButton<String>(

@@ -3,12 +3,14 @@
 Мобильный клиент (FR19) распределённой системы учёта рабочего времени.
 Flutter + Dart, платформа — Android (minSdk 26 = Android 8.0, NFR5).
 
-Работает по той же local-first модели, что десктопный (`WorkTime.Desktop`) и
-консольный (`WorkTime.Client`) клиенты: отметки сначала пишутся в локальную
-SQLite, затем уходят на сервер при наличии связи; локальные данные не теряются
-при офлайне и переживают перезапуск приложения.
+Основной экран использует общий WebReact в Android WebView. При подключении
+выбирается интерфейс сервера, если его ревизия не старше включённой в APK.
+Для старого или недоступного сервера используется встроенная сборка из
+`assets/web`. API при этом всегда направлен на выбранный сервер WorkTime.
+Офлайн-очередь WebReact хранится в IndexedDB. Предыдущий SQLite-клиент
+доступен через меню «Локальная очередь SQLite».
 
-## Структура
+## Структура прежнего нативного клиента
 
 ```
 lib/
@@ -24,7 +26,7 @@ lib/
     └── home_screen.dart            # отметки дня, история, статус синхронизации
 ```
 
-## Соответствие требованиям
+## Соответствие требованиям прежнего SQLite-клиента
 
 | Требование | Реализация |
 |-----------|-----------|
@@ -45,8 +47,21 @@ lib/
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
 flutter pub get
-flutter build apk --debug     # build\app\outputs\flutter-apk\app-debug.apk
+flutter build apk --release   # build\app\outputs\flutter-apk\app-release.apk
 ```
+
+
+При изменении общего интерфейса перед сборкой APK обновите встроенный бандл:
+
+```powershell
+npm --prefix ../WorkTime.WebReact run build
+dart run tool/sync_web_bundle.dart
+flutter build apk --release
+```
+
+Ревизия резервного интерфейса задаётся метатегом `worktime-ui-revision` в
+`WorkTime.WebReact/index.html`. Увеличьте её, когда APK должен гарантировать
+наличие новых исправлений независимо от версии сервера.
 
 Проверка кода и тесты:
 

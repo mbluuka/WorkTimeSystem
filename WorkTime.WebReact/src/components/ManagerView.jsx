@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react'
+import ScrollableTable from './ScrollableTable'
+import ResponsiveSelect from './ResponsiveSelect'
 import { api } from '../api'
 import MultiSelect from './MultiSelect'
 
@@ -365,7 +367,7 @@ export default function ManagerView({ user }) {
             </form>
           )}
 
-          <table className="table">
+          <ScrollableTable>
             <thead>
               <tr>
                 <th>Проект</th>
@@ -400,7 +402,7 @@ export default function ManagerView({ user }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ScrollableTable>
         </div>
       )}
 
@@ -413,7 +415,7 @@ export default function ManagerView({ user }) {
             <div className="inline-form">
               <label>
                 Проект:
-                <select
+                <ResponsiveSelect
                   value={newTask.projectId}
                   required
                   onChange={e => {
@@ -426,7 +428,7 @@ export default function ManagerView({ user }) {
                   {projects.map(p => (
                     <option key={p.id} value={p.id}>{p.name}</option>
                   ))}
-                </select>
+                </ResponsiveSelect>
               </label>
               <input
                 type="text" placeholder="Название задачи" required
@@ -450,7 +452,7 @@ export default function ManagerView({ user }) {
 
             <div className="form-group">
               <label>Ответственный</label>
-              <select
+              <ResponsiveSelect
                 value={newTask.assigneeId}
                 onChange={e => setNewTask(prev => {
                   const assigneeId = e.target.value
@@ -464,7 +466,7 @@ export default function ManagerView({ user }) {
                 {taskAssigneeOptions.map(m => (
                   <option key={m.userId} value={m.userId}>{m.label}</option>
                 ))}
-              </select>
+              </ResponsiveSelect>
             </div>
 
             <div className="form-group">
@@ -485,7 +487,7 @@ export default function ManagerView({ user }) {
             </button>
           </form>
 
-          <table className="table">
+          <ScrollableTable>
             <thead>
               <tr>
                 <th>Задача</th>
@@ -518,11 +520,11 @@ export default function ManagerView({ user }) {
                     {new Date(t.startDate).toLocaleDateString('ru-RU')} — {new Date(t.dueDate).toLocaleDateString('ru-RU')}
                   </td>
                   <td>
-                    <select value={t.status} onChange={e => handleTaskStatus(t, e.target.value)}>
+                    <ResponsiveSelect value={t.status} onChange={e => handleTaskStatus(t, e.target.value)}>
                       {TASK_STATUSES.map(s => (
                         <option key={s.value} value={s.value}>{s.label}</option>
                       ))}
-                    </select>
+                    </ResponsiveSelect>
                   </td>
                   <td>
                     {formatDurationShort(t.trackedMinutes || 0)}
@@ -542,7 +544,7 @@ export default function ManagerView({ user }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ScrollableTable>
         </div>
       )}
 
@@ -569,7 +571,7 @@ export default function ManagerView({ user }) {
                   <SummaryCard value={formatDurationShort(taskReport.totalSubtaskMinutes || 0)} label="Подзадачи" icon="📝" />
                   <SummaryCard value={taskReport.tasks?.length || 0} label="Задач" icon="📋" />
                 </div>
-                <table className="table">
+                <ScrollableTable>
                   <thead>
                     <tr>
                       <th>Задача</th>
@@ -595,7 +597,7 @@ export default function ManagerView({ user }) {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </ScrollableTable>
               </>
             )}
           </div>
@@ -603,7 +605,7 @@ export default function ManagerView({ user }) {
           {teamReport && (
             <div className="card">
               <h2>Сводка по команде</h2>
-              <table className="table">
+              <ScrollableTable>
                 <thead>
                   <tr>
                     <th>Сотрудник</th>
@@ -622,7 +624,7 @@ export default function ManagerView({ user }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </ScrollableTable>
             </div>
           )}
 
@@ -647,7 +649,7 @@ export default function ManagerView({ user }) {
       {tab === 'team' && (
         <div className="card">
           <h2>👥 Сотрудники</h2>
-          <table className="table">
+          <ScrollableTable>
             <thead>
               <tr>
                 <th>Email</th>
@@ -664,7 +666,7 @@ export default function ManagerView({ user }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ScrollableTable>
         </div>
       )}
 
@@ -674,7 +676,7 @@ export default function ManagerView({ user }) {
           <div>
             <div className="form-group">
               <label>Ответственный</label>
-              <select
+              <ResponsiveSelect
                 value={membersTaskForm.assigneeId}
                 onChange={e => setMembersTaskForm(prev => {
                   const assigneeId = e.target.value
@@ -688,7 +690,7 @@ export default function ManagerView({ user }) {
                 {taskAssigneeOptions.map(m => (
                   <option key={m.userId} value={m.userId}>{m.label}</option>
                 ))}
-              </select>
+              </ResponsiveSelect>
             </div>
 
             <div className="form-group">
@@ -729,7 +731,7 @@ export default function ManagerView({ user }) {
               </div>
             )}
 
-            <table className="table">
+            <ScrollableTable>
               <thead>
                 <tr><th>ФИО</th><th>Проектная роль</th><th></th></tr>
               </thead>
@@ -740,14 +742,14 @@ export default function ManagerView({ user }) {
                     <td>{m.fullName || m.email}</td>
                     <td>
                       {canEditRole(m) ? (
-                        <select
+                        <ResponsiveSelect
                           value={m.projectRole}
                           onChange={e => handleChangeMemberRole(m, e.target.value)}
                         >
                           {PROJECT_ROLES.map(r => (
                             <option key={r.value} value={r.value}>{r.label}</option>
                           ))}
-                        </select>
+                        </ResponsiveSelect>
                       ) : (
                         <span className="role-badge">{projectRoleLabel(m.projectRole)}</span>
                       )}
@@ -760,7 +762,7 @@ export default function ManagerView({ user }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </ScrollableTable>
             <p className="project-desc">
               {canEditMembers
                 ? 'Вы отвечаете за этот проект: добавляйте участников и меняйте их роли. Собственную роль и своё участие менять нельзя — это делает Admin или Director.'

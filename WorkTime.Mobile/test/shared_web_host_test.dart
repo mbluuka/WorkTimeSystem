@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_time_mobile/services/shared_web_host.dart';
@@ -80,4 +81,51 @@ void main() {
       await unavailable.drain<void>();
     },
   );
+
+  for (final remoteRevision in [1, 3]) {
+    test('Выбор версии WebReact: сервер $remoteRevision', () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'worktime-bundle-test-',
+      );
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((request) async {
+        if (request.uri.path.startsWith('/api/')) {
+          request.response.write('server-api');
+        } else {
+          request.response.write(
+            '<meta name="worktime-ui-revision" content="$remoteRevision">remote-ui',
+          );
+        }
+        await request.response.close();
+      });
+      final host = await SharedWebHost.start(
+        'http://127.0.0.1:${upstream.port}',
+        cacheRoot: directory,
+        loadBundledAsset: (path) async => path == 'index.html'
+            ? Uint8List.fromList(
+                utf8.encode(
+                  '<meta name="worktime-ui-revision" content="2">bundled-ui',
+                ),
+              )
+            : null,
+      );
+      final client = HttpClient();
+      addTearDown(() async {
+        client.close(force: true);
+        await host.close();
+        await upstream.close(force: true);
+        await directory.delete(recursive: true);
+      });
+
+      final html = await (await client.getUrl(host.origin)).close();
+      expect(
+        await utf8.decoder.bind(html).join(),
+        contains(remoteRevision < 2 ? 'bundled-ui' : 'remote-ui'),
+      );
+      final api = await (await client.getUrl(
+        host.origin.resolve('/api/health'),
+      )).close();
+      expect(await utf8.decoder.bind(api).join(), 'server-api');
+    });
+  }
 }

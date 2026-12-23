@@ -1,4 +1,6 @@
-﻿import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import ScrollableTable from './ScrollableTable'
+import ResponsiveSelect from './ResponsiveSelect'
 import { api, getCurrentUser } from '../api'
 import { createUuid, createEvent, getOutbox, syncOutbox, updateOutboxEvent, deleteOutboxEvent } from '../pwaClient'
 import { requestBackgroundSync, runSync, SYNCED_EVENT, SYNC_FAILED_EVENT } from '../offlineSync'
@@ -557,7 +559,7 @@ export default function Dashboard({ onLogout }) {
           <div className="inline-form">
             <label>
               Проект:
-              <select
+              <ResponsiveSelect
                 value={selectedProjectId}
                 onChange={e => { setSelectedProjectId(e.target.value); setSelectedTaskId('') }}
                 disabled={statusKey === 'working' || statusKey === 'break'}
@@ -566,11 +568,11 @@ export default function Dashboard({ onLogout }) {
                 {projects.map(p => (
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
-              </select>
+              </ResponsiveSelect>
             </label>
             <label>
               Задача:
-              <select
+              <ResponsiveSelect
                 value={selectedTaskId}
                 onChange={e => setSelectedTaskId(e.target.value)}
                 disabled={statusKey === 'working' || statusKey === 'break'}
@@ -584,7 +586,7 @@ export default function Dashboard({ onLogout }) {
                       {t.assigneeName ? ` (${t.assigneeName})` : ''}
                     </option>
                   ))}
-              </select>
+              </ResponsiveSelect>
             </label>
             {selectedTask && (
               <button className="btn btn-small btn-outline" onClick={() => openSubtasks(selectedTask)}>
@@ -603,7 +605,6 @@ export default function Dashboard({ onLogout }) {
             <div className="active-task">
               <div>
                 <b>Текущая задача:</b> {activeTask.title}
-                <span className="project-desc"> · {activeTask.projectName}</span>
               </div>
               <div>
                 <b>Найдено по задаче:</b> {formatDurationShort(activeTask.trackedMinutes || 0)}
@@ -741,7 +742,7 @@ export default function Dashboard({ onLogout }) {
 
           {filteredEvents.length === 0 && <p className="empty">Нет записей за этот период</p>}
 
-          <table className="table">
+          <ScrollableTable>
             <thead>
               <tr>
                 <th>Дата и время</th>
@@ -796,7 +797,7 @@ export default function Dashboard({ onLogout }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </ScrollableTable>
         </div>
       </div>
 
@@ -806,14 +807,14 @@ export default function Dashboard({ onLogout }) {
           <div className="edit-form">
             <div className="form-group">
               <label>Тип события</label>
-              <select
+              <ResponsiveSelect
                 value={editEvent.type}
                 onChange={e => setEditEvent({ ...editEvent, type: e.target.value })}
               >
                 {Object.entries(TYPE_LABELS).map(([k, v]) => (
                   <option key={k} value={k}>{v}</option>
                 ))}
-              </select>
+              </ResponsiveSelect>
             </div>
             <div className="form-group">
               <label>Время</label>
@@ -825,7 +826,7 @@ export default function Dashboard({ onLogout }) {
             </div>
             <div className="form-group">
               <label>Задача</label>
-              <select
+              <ResponsiveSelect
                 value={editEvent.taskId || ''}
                 onChange={e => {
                   const task = tasks.find(t => t.id === e.target.value)
@@ -842,7 +843,7 @@ export default function Dashboard({ onLogout }) {
                     {t.projectName ? `${t.projectName}: ` : ''}{t.title}
                   </option>
                 ))}
-              </select>
+              </ResponsiveSelect>
             </div>
             <div className="modal-actions">
               <button className="btn btn-small" onClick={() => setEditEvent(null)}>Отмена</button>
@@ -889,7 +890,7 @@ export default function Dashboard({ onLogout }) {
       <Modal isOpen={!!subtaskTask} onClose={() => setSubtaskTask(null)} title={`Подзадачи: ${subtaskTask?.title || ''}`}>
         {subtaskTask && (
           <div>
-            <table className="table">
+            <ScrollableTable>
               <thead>
                 <tr>
                   <th>Что сделано</th>
@@ -916,7 +917,7 @@ export default function Dashboard({ onLogout }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </ScrollableTable>
 
             <form className="edit-form" onSubmit={handleAddSubtask}>
               <div className="form-group">

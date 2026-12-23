@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -42,7 +42,7 @@ internal sealed class SharedWebWindow : Window
         _connect.Click += async (_, _) => await ConnectAsync();
         controls.Children.Add(_connect);
         var refresh = new Button { Content = "Обновить" };
-        refresh.Click += (_, _) => _webView?.Refresh();
+        refresh.Click += async (_, _) => { if (_connect.IsEnabled) await ConnectAsync(); };
         controls.Children.Add(refresh);
         var previous = new Button { Content = "Локальная очередь" };
         previous.Click += async (_, _) => await new MainWindow().ShowDialog(this);

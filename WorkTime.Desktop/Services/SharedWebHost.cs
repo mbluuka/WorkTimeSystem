@@ -1,6 +1,8 @@
-﻿using System.Net;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -20,6 +22,8 @@ internal sealed class SharedWebHost : IAsyncDisposable
     private readonly HttpClient _http;
     private readonly Uri _server;
     private readonly string _cacheDirectory;
+    private readonly string _bundledDirectory = Path.Combine(AppContext.BaseDirectory, "web-dist");
+    private bool _preferBundled;
     public Uri Origin { get; }
 
     private SharedWebHost(Uri server, int port, string cacheDirectory)
@@ -67,6 +71,7 @@ internal sealed class SharedWebHost : IAsyncDisposable
         var host = new SharedWebHost(server, port, Path.Combine(cacheRoot, id));
         try
         {
+            await host.CheckBundledRevisionAsync();
             await host._app.StartAsync();
             return host;
         }
@@ -95,6 +100,50 @@ internal sealed class SharedWebHost : IAsyncDisposable
         throw new InvalidOperationException("Не удалось выделить локальный адрес WorkTime.");
     }
 
+    private static int UiRevision(string html)
+    {
+        var match = Regex.Match(html, @"name=""worktime-ui-revision""\s+content=""(\d+)""");
+        return int.TryParse(match.Groups[1].Value, out var revision) ? revision : 0;
+    }
+
+    private async Task CheckBundledRevisionAsync()
+    {
+        var index = Path.Combine(_bundledDirectory, "index.html");
+        if (!File.Exists(index)) return;
+
+        var bundledRevision = UiRevision(await File.ReadAllTextAsync(index));
+        if (bundledRevision == 0) return;
+
+        var serverRevision = 0;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            using var response = await _http.GetAsync(new Uri(_server, "index.html"), timeout.Token);
+            if (response.IsSuccessStatusCode)
+                serverRevision = UiRevision(await response.Content.ReadAsStringAsync(timeout.Token));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException) { }
+
+        _preferBundled = bundledRevision > serverRevision;
+    }
+
+    private async Task<bool> TryBundledAsync(string path, HttpContext context)
+    {
+        var relative = path == "/" ? "index.html" : path.TrimStart('/');
+        var file = Path.GetFullPath(Path.Combine(_bundledDirectory, relative));
+        var root = Path.GetFullPath(_bundledDirectory) + Path.DirectorySeparatorChar;
+        if (!file.StartsWith(root, StringComparison.Ordinal) || !File.Exists(file)) return false;
+
+        var types = new FileExtensionContentTypeProvider();
+        context.Response.ContentType = types.TryGetContentType(file, out var type)
+            ? type : "application/octet-stream";
+        context.Response.Headers.CacheControl = "no-cache";
+        context.Response.ContentLength = new FileInfo(file).Length;
+        if (!HttpMethods.IsHead(context.Request.Method))
+            await context.Response.SendFileAsync(file, context.RequestAborted);
+        return true;
+    }
+
     private async Task HandleAsync(HttpContext context)
     {
         var request = context.Request;
@@ -117,6 +166,8 @@ internal sealed class SharedWebHost : IAsyncDisposable
             response.StatusCode = 404;
             return;
         }
+
+        if (!api && _preferBundled && await TryBundledAsync(path, context)) return;
 
         var relative = path + request.QueryString;
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(relative)));

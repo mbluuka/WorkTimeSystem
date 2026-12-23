@@ -1,4 +1,4 @@
-﻿* { box-sizing: border-box; }
+* { box-sizing: border-box; }
 
 body {
   font-family: 'Segoe UI', Arial, Helvetica, sans-serif;
@@ -6,6 +6,7 @@ body {
   padding: 0;
   background: #f0f2f5;
   color: #1a1a2e;
+  overflow-wrap: anywhere;
 }
 
 /* ===== Auth ===== */
@@ -238,12 +239,47 @@ body {
 }
 
 /* ===== Table ===== */
+.table-scroll {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.table-scroll-viewport {
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-color: #53769c #e9ecef;
+}
+
+.table-scroll-viewport::-webkit-scrollbar { height: 8px; }
+.table-scroll-viewport::-webkit-scrollbar-track { background: #e9ecef; border-radius: 8px; }
+.table-scroll-viewport::-webkit-scrollbar-thumb { background: #53769c; border-radius: 8px; }
+
+.table-scrollbar {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  margin: 0 0 6px;
+  accent-color: #0f3460;
+  cursor: ew-resize;
+}
+
+.table-scroll-viewport:focus-visible {
+  outline: 2px solid #53769c;
+  outline-offset: 2px;
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;
 }
 
 .table th, .table td {
+  min-width: 100px;
+  overflow-wrap: anywhere;
   padding: 10px 12px;
   text-align: left;
   border-bottom: 1px solid #eee;
@@ -357,12 +393,13 @@ body {
 
 .multi-select-summary {
   color: #333;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .multi-select-arrow {
+  flex-shrink: 0;
   font-size: 10px;
   color: #888;
 }
@@ -389,6 +426,9 @@ body {
   font-size: 13px;
   cursor: pointer;
 }
+
+.multi-select-option span { min-width: 0; overflow-wrap: anywhere; }
+.multi-select-option input[type="checkbox"] { flex-shrink: 0; width: auto; }
 
 .multi-select-option:hover {
   background: #f4f6fa;
@@ -718,21 +758,122 @@ body {
   .container { padding: 16px; }
   .topbar { flex-direction: column; gap: 8px; }
   .card-header { flex-direction: column; align-items: flex-start; }
-  .summary-grid { grid-template-columns: repeat(2, 1fr); }
+  .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-/* The shared interface also runs inside phone-size WebViews. */
-@media (max-width: 600px) {
-  .auth-card { padding: 24px; }
-  .topbar-left, .topbar-right { flex-wrap: wrap; justify-content: center; }
-  .card { min-width: 0; max-width: 100%; overflow-x: auto; }
-  .inline-form, .sync-row, .sync-buttons, .tabs, .period-selector {
+/* Native selects retain their platform picker and wrap the selected label. */
+.inline-form > label { min-width: 0; max-width: 100%; }
+.task-picker .inline-form > label { flex: 1 1 220px; }
+.inline-form > .responsive-select { flex: 1 1 200px; }
+.form-group .responsive-select, .edit-form .responsive-select { width: 100%; }
+.card, .status-card, .summary-card { min-width: 0; max-width: 100%; }
+.topbar-left, .topbar-right, .card-header, .status-header,
+.inline-form, .report-controls, .sync-row, .sync-buttons, .tabs {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.topbar-left > *, .topbar-right > *, .card-header > *,
+.status-header > *, .inline-form > *, .report-controls > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.responsive-select {
+  display: block;
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.responsive-select > select {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+  height: 100%;
+  margin: 0 !important;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.responsive-select-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  background: #fff;
+  color: #1a1a2e;
+  font-size: 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.responsive-select-caption > span { min-width: 0; }
+.responsive-select-caption::after { content: "⌄"; flex-shrink: 0; color: #555; }
+.responsive-select:focus-within .responsive-select-caption { border-color: #0f3460; outline: 2px solid #53769c; outline-offset: 1px; }
+.responsive-select > select:disabled + .responsive-select-caption { background: #f0f2f5; color: #666; }
+
+/* ===== Phone-size WebViews ===== */
+@media (max-width: 768px) {
+  .app, .container, .dashboard, .admin-view, .manager-view,
+  .card, .status-card, .summary-card {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .topbar-left, .topbar-right, .card-header, .status-header,
+  .inline-form, .report-controls, .sync-row, .sync-buttons, .tabs,
+  .period-selector, .modal-actions, .progress-info {
+    min-width: 0;
     flex-wrap: wrap;
   }
-  .inline-form > label { min-width: 0; width: 100%; }
-  .inline-form select, .inline-form input { max-width: 100%; }
-  .tabs { row-gap: 6px; }
-  .table { min-width: 550px; }
+
+  .topbar-left, .topbar-right { justify-content: center; }
+  .topbar-left > *, .topbar-right > *, .card-header > *,
+  .status-header > *, .inline-form > *, .report-controls > *,
+  .sync-row > *, .modal-actions > *, .progress-info > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .inline-form > label { display: block; width: 100%; }
+  .responsive-select { width: 100%; }
+  .inline-form > label select, .inline-form > label input:not([type="checkbox"]),
+  .inline-form > select, .inline-form > input:not([type="checkbox"]),
+  .report-controls select, .report-controls input[type="date"],
+  .form-group input:not([type="checkbox"]), .form-group select, .form-group textarea,
+  .edit-form select, .edit-form input {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .tabs .tab, .btn, .role-badge, .type-badge, .status-badge {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .tabs .tab { flex: 1 1 auto; min-width: 0; max-width: 100%; padding: 10px 12px; }
+  .report-controls label input[type="date"] { margin-left: 0 !important; }
+  .status-dot, .sync-dot { flex-shrink: 0; }
+
+  .table { min-width: 600px; }
+  .table td:last-child .btn { margin: 2px 0; }
+  .modal { max-height: calc(100dvh - 32px); overflow-y: auto; }
+}
+
+@media (max-width: 600px) {
+  .container { padding: 12px; }
+  .card, .status-card { padding: 16px; }
+  .auth-card, .modal { padding: 20px; }
+  .topbar { padding: 12px; }
   .summary-grid { gap: 8px; }
-  .status-actions { flex-direction: column; }
-  .modal { width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto; }
+  .summary-card { padding: 12px; }
+  .summary-value { font-size: clamp(18px, 6vw, 28px); }
+  .status-badge { font-size: 18px; padding: 10px; }
+  .timer-display { font-size: clamp(20px, 7vw, 28px); padding: 8px 12px; }
+  .sync-buttons { margin-left: 0; }
 }

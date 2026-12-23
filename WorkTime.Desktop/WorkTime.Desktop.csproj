@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <!--
@@ -31,6 +31,13 @@
   <ItemGroup>
     <!-- Local-first слой (SQLite + SyncQueue) общий с консольным клиентом -->
     <ProjectReference Include="..\WorkTime.Client\WorkTime.Client.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\WorkTime.WebReact\dist\**\*"
+             Link="web-dist\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

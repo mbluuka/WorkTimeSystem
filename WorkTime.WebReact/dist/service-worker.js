@@ -1,4 +1,4 @@
-﻿// Service worker PWA WorkTime.
+// Service worker PWA WorkTime.
 //
 // Лежит в public/, поэтому Vite копирует его в dist как есть и он доступен
 // по стабильному пути /service-worker.js (в отличие от src/, откуда файл
@@ -14,7 +14,7 @@
 // установке новой версии, активации и событию controllerchange, по которому
 // вкладка сама перезагружается (см. registerServiceWorker.js). Без этого браузер
 // продолжает отдавать старый index.html и пользователь видит прошлый интерфейс.
-const CACHE_NAME = 'worktime-static-v6'
+const CACHE_NAME = 'worktime-static-v9'
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
